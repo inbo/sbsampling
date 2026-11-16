@@ -156,7 +156,7 @@ bbox_sample_sf <- sf::st_as_sf(
 )
 ```
 
-In case of the "acceptance" algorithm, a plot of the sample from Ashe county combined with the sample where we used the bounding box as input geometry (with same seed) shows that the returned `rank` has gaps: points are drawn in the bounding box and only those inside the polygon are accepted (darkgreen points are accepted, darkred points are rejected).
+In case of the "acceptance" algorithm, a plot of the sample from Ashe county combined with the sample where we used the bounding box as input geometry (with same seed) shows that the returned `rank` has gaps: points are drawn in the bounding box and only those inside the polygon are accepted (dark green points are accepted, dark red points are rejected).
 
 ```{r plot-bas, echo=FALSE}
 op <- par(xpd = TRUE)

@@ -24,6 +24,9 @@ pkgbuild::with_build_tools({
 # Clean up old build artifacts (crucial after a linker error)
 rextendr::clean()
 
+# for offline
+rextendr::vendor_crates()
+
 # Regenerate the extendr wrappers and documentation
 devtools::document()
 
@@ -40,3 +43,8 @@ rstudioapi::restartSession()
 devtools::install()
 
 # (Alternative) devtools::load_all() # runs Rust code in debug mode - slower
+
+# Build the binary for Windows
+#
+devtools::build(binary = TRUE)
+

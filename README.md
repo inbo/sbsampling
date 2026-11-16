@@ -87,8 +87,8 @@ remotes::install_git("https://github.com/inbo/sbsampling")
 ## Sampling algorithms
 
 `sample_sobol()` is the main function for sampling from a continuous
-spatial domain. `sample_hex()` is for sampling from a discretised spatial
-domain.
+spatial domain. `sample_hex()` is for sampling from a discretised
+spatial domain.
 
 | Function | Domain | Rejection | Prefix stable | Master sample across polygons | Output |
 |:---|:---|:---|:---|:---|:---|
@@ -199,7 +199,7 @@ In case of the “acceptance” algorithm, a plot of the sample from Ashe
 county combined with the sample where we used the bounding box as input
 geometry (with same seed) shows that the returned `rank` has gaps:
 points are drawn in the bounding box and only those inside the polygon
-are accepted (darkgreen points are accepted, darkred points are
+are accepted (dark green points are accepted, dark red points are
 rejected).
 
 <img src="man/figures/readme-plot-bas-1.png" alt="" width="100%" />

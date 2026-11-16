@@ -77,7 +77,7 @@ test_that("sampler returns a data.frame with correct columns", {
 test_that("attribute containment echoes the input argument", {
   skip_if_not_installed("sf")
   result <- sample_hex(create_test_wkb(), n = 5, resolution = 4,
-                    containment = "centroid", seed = 42)
+                       containment = "centroid", seed = 42)
   expect_equal(attr(result, "containment"), "centroid")
 })
 

@@ -47,8 +47,12 @@ test_that("same seed produces identical results across calls", {
   r2 <- sample_hex(wkb, n = 5, resolution = 4, seed = 42)
   expect_equal(r1, r2)
 
-  r1 <- sample_hex(wkb, n = 100, resolution = 6, area_correction = TRUE, seed = 7)
-  r2 <- sample_hex(wkb, n = 100, resolution = 6, area_correction = TRUE, seed = 7)
+  r1 <- sample_hex(
+    wkb, n = 100, resolution = 6, area_correction = TRUE, seed = 7
+  )
+  r2 <- sample_hex(
+    wkb, n = 100, resolution = 6, area_correction = TRUE, seed = 7
+  )
   expect_equal(r1, r2)
 
   r1 <- sample_sobol(wkb, n = 5, seed = 42, algorithm = "routing")

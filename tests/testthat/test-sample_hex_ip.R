@@ -23,7 +23,7 @@ test_that("sum of ip over all N cells equals n when area_correction = FALSE", {
   wkb   <- create_test_wkb()
   n_all <- attr(sample_hex(wkb, n = 1, resolution = 4, seed = 1), "n_cells")
   result <- sample_hex(wkb, n = n_all, resolution = 4,
-                    area_correction = FALSE, seed = 42)
+                       area_correction = FALSE, seed = 42)
   expect_equal(sum(result$ip), as.numeric(n_all), tolerance = 1e-10)
 })
 
@@ -34,14 +34,14 @@ test_that("sum of ip over all N cells equals n when area_correction = FALSE", {
 test_that("ip varies across cells when area_correction = TRUE", {
   skip_if_not_installed("sf")
   result <- sample_hex(create_test_wkb(), n = 5, resolution = 4,
-                    area_correction = TRUE, seed = 42)
+                       area_correction = TRUE, seed = 42)
   expect_all_false(result$ip == mean(result$ip))
 })
 
 test_that("ip formula holds when area_correction = TRUE", {
   skip_if_not_installed("sf")
   result   <- sample_hex(create_test_wkb(), n = 5, resolution = 4,
-                      area_correction = TRUE, seed = 42)
+                         area_correction = TRUE, seed = 42)
   expected <- attr(result, "n") * result$area_m2 / attr(result, "sum_area_m2")
   expect_equal(result$ip, expected, tolerance = 1e-12)
 })
@@ -50,7 +50,7 @@ test_that(
   "ip rank order matches area_m2 rank order when area_correction = TRUE", {
     skip_if_not_installed("sf")
     result <- sample_hex(create_test_wkb(), n = 5, resolution = 4,
-                      area_correction = TRUE, seed = 42)
+                         area_correction = TRUE, seed = 42)
     expect_equal(rank(result$ip), rank(result$area_m2))
   }
 )
@@ -58,7 +58,7 @@ test_that(
 test_that("ip values are in (0, 1] when area_correction = TRUE", {
   skip_if_not_installed("sf")
   result <- sample_hex(create_test_wkb(), n = 5, resolution = 4,
-                    area_correction = TRUE, seed = 42)
+                       area_correction = TRUE, seed = 42)
   expect_true(all(result$ip > 0))
   expect_true(all(result$ip <= 1))
 })
@@ -68,7 +68,7 @@ test_that("sum of ip over all N cells equals n when area_correction = TRUE", {
   wkb   <- create_test_wkb()
   n_all <- attr(sample_hex(wkb, n = 1, resolution = 4, seed = 1), "n_cells")
   result <- sample_hex(wkb, n = n_all, resolution = 4,
-                    area_correction = TRUE, seed = 42)
+                       area_correction = TRUE, seed = 42)
   expect_equal(sum(result$ip), as.numeric(n_all), tolerance = 1e-10)
 })
 

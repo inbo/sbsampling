@@ -104,7 +104,9 @@ test_that("sample_hex containment ordering: intersect >= centroid cells", {
   skip_if_not_installed("sf")
   wkb <- create_test_wkb()
   n_intersect <- attr(
-    sample_hex(wkb, n = 1, resolution = 4, containment = "intersect", seed = 42),
+    sample_hex(
+      wkb, n = 1, resolution = 4, containment = "intersect", seed = 42
+    ),
     "n_cells"
   )
   n_centroid <- attr(
