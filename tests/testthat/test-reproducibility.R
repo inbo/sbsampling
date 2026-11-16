@@ -161,7 +161,7 @@ test_that(
 )
 
 test_that(
-  "acceptance sampling and exact area routing are quasi identical for
+  "acceptance sampling and exact area, warp or routing are quasi identical for
   rectangular wkb inputs", {
     # Polygon 1: [0, 1] x [0, 1] from setup.R
     wkb1 <- create_test_wkb()
@@ -179,19 +179,30 @@ test_that(
 
     ac1 <- sample_sobol(wkb1, n = 4, seed = 1, algorithm = "acceptance")
     ro1 <- sample_sobol(wkb1, n = 4, seed = 1, algorithm = "routing")
+    wa1 <- sample_sobol(wkb1, n = 4, seed = 1, algorithm = "warp")
     expect_equal(
       ac1[, c("lon", "lat", "rank")],
       ro1[, c("lon", "lat", "rank")],
       tolerance = 1e-7
     )
+    expect_equal(
+      ac1[, c("lon", "lat", "rank")],
+      wa1[, c("lon", "lat", "rank")],
+      tolerance = 1e-7
+    )
     ac2 <- sample_sobol(wkb2, n = 4, seed = 1, algorithm = "acceptance")
     ro2 <- sample_sobol(wkb2, n = 4, seed = 1, algorithm = "routing")
+    wa2 <- sample_sobol(wkb2, n = 4, seed = 1, algorithm = "warp")
     expect_equal(
       ac2[, c("lon", "lat", "rank")],
       ro2[, c("lon", "lat", "rank")],
       tolerance = 1e-7
     )
-
+    expect_equal(
+      ac2[, c("lon", "lat", "rank")],
+      wa2[, c("lon", "lat", "rank")],
+      tolerance = 1e-7
+    )
   }
 )
 
