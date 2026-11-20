@@ -709,7 +709,7 @@ Sub-branches with zero target points are pruned, and accepted points achieve pra
 
 ### Which to choose?
 
-Acceptance sampling is generally preferable over exact routing due to its simplicity and speed, unless the fill ratio (acceptance rate) is very low—such as sampling a narrow river network or a fragmented archipelago inside a large bounding box—in which case warp or exact routing becomes much more efficient.
+Acceptance sampling is generally preferable over the other variants due to its simplicity and master sampling property, unless the fill ratio (acceptance rate) is very low - such as sampling a narrow river network or a fragmented archipelago inside a large bounding box - in which case warp or exact routing becomes much more efficient.
 All three algorithms give quasi the same result if the `wkb` is an axis-aligned rectangle (like a bounding box).
 
 | Function | Domain | Rejection | Prefix stable | Master sample across polygons | Output |
