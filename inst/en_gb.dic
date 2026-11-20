@@ -2,9 +2,11 @@ Albers
 Antimeridian
 Antropic
 Authalic
+Corput
+GRS
 GRTS
-Hájek
 Hodgman
+Hájek
 Inc
 Jaksons
 Kuo
@@ -14,6 +16,7 @@ Rosenblatt
 Rosén
 SRS
 Sobol
+Sobol's
 Tesselation
 Theobald
 Uber
@@ -21,12 +24,14 @@ Uber’s
 Vegdahl
 WKB
 antimeridian
+authalic
 brightgreen
 darkgreen
 darkred
 densified
 discretisation
 discretised
+discretises
 discretizes
 ed
 extendr
