@@ -67,9 +67,9 @@ bounding box in decimal degrees.
 \item \code{sequence_bbox} – Named numeric vector \code{c(xmin, ymin, xmax, ymax)} of the
 geometry bounding box in decimal degrees.
 Either from master bounding box or polygon bounding box.
-\item \code{sobol_scanned} – Total number of Sobol stream indices evaluated
+\item \code{indices_scanned} – Total number of Sobol stream indices evaluated
 (accepted + rejected). Equals the last \code{sobol_index} + 1.
-\item \code{acceptance_rate} – \code{n / sobol_scanned}. The fraction of bounding-box
+\item \code{acceptance_rate} – \code{n / indices_scanned}. The fraction of bounding-box
 candidates that fell inside the polygon. Low values
 (< 0.05) indicate a sparse geometry relative to its
 bounding box.
