@@ -56,8 +56,8 @@
 #' @return A `data.frame` with the same columns and attributes as
 #' [sample_sobol()]: `lon`, `lat` and `rank` (the index in the sequence), with
 #' attributes `seed`, `n`, `algorithm`, `bbox`, `sequence_bbox`,
-#' `sobol_scanned` and `acceptance_rate`.
-#' The `sobol_scanned` attribute counts the sequence indices that were
+#' `indices_scanned` and `acceptance_rate`.
+#' The `indices_scanned` attribute counts the sequence indices that were
 #' evaluated.
 #' Unlike [sample_sobol()], the index space is not limited to `2^32`: acceptance
 #' sampling may scan up to `2^53` indices (guarded by an expected-scan limit of

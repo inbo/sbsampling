@@ -1009,7 +1009,7 @@ pub(crate) fn sample_from_wkb<S: Sequence>(
         ));
     }
 
-    let (lons, lats, indices, sobol_scanned, acceptance_rate) = match algorithm {
+    let (lons, lats, indices, indices_scanned, acceptance_rate) = match algorithm {
         "acceptance sampling" | "acceptance" => {
             // Expected Sobol indices to scan: n / fill, with fill the share of the
             // sequence domain covered by the polygon (equal-area plane).
@@ -1167,7 +1167,7 @@ pub(crate) fn sample_from_wkb<S: Sequence>(
         "sequence_bbox",
         r!([seq_xmin, seq_ymin, seq_xmax, seq_ymax]),
     )?;
-    df_robj.set_attrib("sobol_scanned", sobol_scanned)?;
+    df_robj.set_attrib("indices_scanned", indices_scanned)?;
     df_robj.set_attrib("acceptance_rate", acceptance_rate)?;
 
     Ok(df_robj)

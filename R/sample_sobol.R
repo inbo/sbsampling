@@ -119,9 +119,9 @@
 #' * `sequence_bbox` – Named numeric vector `c(xmin, ymin, xmax, ymax)` of the
 #'                     geometry bounding box in decimal degrees.
 #'                     Either from master bounding box or polygon bounding box.
-#' * `sobol_scanned` – Total number of Sobol stream indices evaluated
+#' * `indices_scanned` – Total number of Sobol stream indices evaluated
 #'                     (accepted + rejected). Equals the last `sobol_index` + 1.
-#' * `acceptance_rate` – `n / sobol_scanned`. The fraction of bounding-box
+#' * `acceptance_rate` – `n / indices_scanned`. The fraction of bounding-box
 #'                     candidates that fell inside the polygon. Low values
 #'                     (< 0.05) indicate a sparse geometry relative to its
 #'                     bounding box.
