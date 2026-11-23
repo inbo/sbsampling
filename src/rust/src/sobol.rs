@@ -27,11 +27,8 @@ const LON_MIN: f64 = -180.0;
 const LON_MAX: f64 = 180.0;
 const LEAF_DEPTH: u32 = 28;
 const DENSIFY_DEG: f64 = 0.01;
-/// Refuse acceptance sampling when the expected number of scanned indices
-/// exceeds this. The hard index limit is 2^32 ≈ 4.3e9; this leaves room for
-/// sampling variance. At ~8.5e6 scans/s, 1e9 is about 2 minutes.
-/// Must stay well below i32::MAX (the `rank` column is an R integer).
-const MAX_EXPECTED_SCAN: f64 = 1.0e9;
+/// Largest rank that an R double represents exactly.
+const MAX_EXACT_RANK: u64 = 1 << 53; // 2^53
 
 // ---------------------------------------------------------------------------
 // Angular coordinate transforms (Equal-Area on WGS-84 ellipsoid)
@@ -201,7 +198,7 @@ fn expand_bits_32(v: u32) -> u64 {
 }
 
 #[inline]
-fn morton_interleave(x: u32, y: u32) -> u64 {
+pub(crate) fn morton_interleave(x: u32, y: u32) -> u64 {
     expand_bits_32(x) | (expand_bits_32(y) << 1)
 }
 
@@ -811,6 +808,101 @@ fn route_warp(
 }
 
 // ---------------------------------------------------------------------------
+// Sequence abstraction
+// ---------------------------------------------------------------------------
+
+/// A scrambled 2-D point sequence. This is everything the sampling engine
+/// needs from a sequence: all three algorithms (acceptance, routing, warp)
+/// consume only the 32-bit fixed-point pair (x, y) of element `index`.
+///
+/// * acceptance / warp use `x / 2^32` and `y / 2^32` directly;
+/// * routing uses `morton_interleave(x, y)` as a 1-D base-4 digit string.
+pub(crate) trait Sequence {
+    /// One past the largest index the sequence can produce. Acceptance
+    /// sampling fails with an error instead of passing an index >= this.
+    /// Must not exceed 2^53, so that ranks and scan counts stay exactly
+    /// representable as R doubles.
+    const INDEX_LIMIT: u64;
+
+    /// Refuse acceptance sampling when the expected number of scanned indices
+    /// exceeds this (a run-time guard, leaving room for sampling variance
+    /// below `INDEX_LIMIT`).
+    const MAX_EXPECTED_SCAN: f64;
+
+    /// Scrambled coordinates of element `index` (< `INDEX_LIMIT`), as
+    /// fractions of 2^32 in [0, 1).
+    fn xy(&self, index: u64) -> (u32, u32);
+}
+
+/// Owen-scrambled Sobol sequence (dimensions 0 and 1).
+struct SobolSeq {
+    seed_x: u32,
+    seed_y: u32,
+}
+
+impl SobolSeq {
+    fn new(seed: u64) -> Self {
+        let seeds = dim_seeds(seed);
+        Self {
+            seed_x: seeds[0],
+            seed_y: seeds[1],
+        }
+    }
+}
+
+impl Sequence for SobolSeq {
+    /// The Sobol direction vectors cover 2^32 indices.
+    const INDEX_LIMIT: u64 = 1 << 32;
+    /// At ~8.5e6 scans/s, 1e9 is about 2 minutes.
+    const MAX_EXPECTED_SCAN: f64 = 1.0e9;
+
+    #[inline]
+    fn xy(&self, index: u64) -> (u32, u32) {
+        // The Sobol direction vectors cover 2^32 indices.
+        debug_assert!(index <= u32::MAX as u64, "Sobol index exceeds 2^32");
+        let index = index as u32;
+        (
+            owen_scramble(sobol_raw(index, 0), self.seed_x),
+            owen_scramble(sobol_raw(index, 1), self.seed_y),
+        )
+    }
+}
+
+/// Validate the seed (whole number in [0, 2^53)) and convert it to u64.
+pub(crate) fn check_seed(seed: f64) -> extendr_api::Result<u64> {
+    if !(seed.is_finite() && seed >= 0.0 && seed.fract() == 0.0 && seed < 9_007_199_254_740_992.0) {
+        return Err(Error::Other(
+            "seed must be a whole number in [0, 2^53)".into(),
+        ));
+    }
+    Ok(seed as u64)
+}
+
+// ---------------------------------------------------------------------------
+// Rank column
+// ---------------------------------------------------------------------------
+
+/// The `rank` column: an R integer when it fits, otherwise a double (exact up
+/// to 2^53).
+enum Ranks {
+    Int(Vec<i32>),
+    Real(Vec<f64>),
+}
+
+fn pack_ranks(indices: &[u64]) -> extendr_api::Result<Ranks> {
+    let max = indices.iter().copied().max().unwrap_or(0);
+    if max <= i32::MAX as u64 {
+        Ok(Ranks::Int(indices.iter().map(|&r| r as i32).collect()))
+    } else if max < MAX_EXACT_RANK {
+        Ok(Ranks::Real(indices.iter().map(|&r| r as f64).collect()))
+    } else {
+        Err(Error::Other(
+            "Sequence rank exceeds 2^53 and cannot be returned exactly.".into(),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Unified Public Entry Point
 // ---------------------------------------------------------------------------
 
@@ -822,19 +914,24 @@ pub fn sample_sobol_from_wkb(
     master_bbox: Robj,
     algorithm: &str,
 ) -> extendr_api::Result<Robj> {
-    let target_n = n as usize;
-    if target_n == 0 {
+    let seq = SobolSeq::new(check_seed(seed)?);
+    sample_from_wkb(&seq, wkb_bytes, n, seed, master_bbox, algorithm)
+}
+
+/// Shared engine: geometry handling, sequence domain, and the three
+/// algorithms, generic over the point sequence.
+pub(crate) fn sample_from_wkb<S: Sequence>(
+    seq: &S,
+    wkb_bytes: &[u8],
+    n: i32,
+    seed: f64,
+    master_bbox: Robj,
+    algorithm: &str,
+) -> extendr_api::Result<Robj> {
+    if n <= 0 {
         return Err(Error::Other("n must be >= 1".into()));
     }
-
-    // Preferred XOR-folding seed representation
-    if !(seed.is_finite() && seed >= 0.0 && seed.fract() == 0.0 && seed < 9_007_199_254_740_992.0) {
-        return Err(Error::Other(
-            "seed must be a whole number in [0, 2^53)".into(),
-        ));
-    }
-    let seeds = dim_seeds(seed as u64);
-    let (seed_x, seed_y) = (seeds[0], seeds[1]);
+    let target_n = n as usize;
 
     // Decode WKB
     let wkb_obj =
@@ -918,13 +1015,14 @@ pub fn sample_sobol_from_wkb(
             // sequence domain covered by the polygon (equal-area plane).
             let root_area = (root_cell.xmax - root_cell.xmin) * (root_cell.ymax - root_cell.ymin);
             let expected_scan = target_n as f64 * root_area / total_area;
-            if expected_scan > MAX_EXPECTED_SCAN {
+            if expected_scan > S::MAX_EXPECTED_SCAN {
                 return Err(Error::Other(format!(
-                    "acceptance sampling would need about {:.1e} Sobol indices \
+                    "acceptance sampling would need about {:.1e} sequence indices \
                      (limit {:.1e}): the geometry covers too small a part of the \
                      sequence domain. Use algorithm = \"routing\" or a smaller \
                      master_bbox.",
-                    expected_scan, MAX_EXPECTED_SCAN
+                    expected_scan,
+                    S::MAX_EXPECTED_SCAN
                 )));
             }
             // Built after the scan-count guard so hopeless requests fail fast.
@@ -937,43 +1035,43 @@ pub fn sample_sobol_from_wkb(
             let lon_range = root_cell.xmax - root_cell.xmin;
             let s_range = root_cell.ymax - root_cell.ymin;
 
-            let mut scan_idx: u32 = 0;
+            let mut scan_idx: u64 = 0;
+            let poly_smin = lat_to_s(poly_ymin);
+            let poly_smax = lat_to_s(poly_ymax);
             while lons.len() < target_n {
-                let rx = sobol_raw(scan_idx, 0);
-                let ry = sobol_raw(scan_idx, 1);
-                let sx = owen_scramble(rx, seed_x);
-                let sy = owen_scramble(ry, seed_y);
+                if scan_idx >= S::INDEX_LIMIT {
+                    return Err(Error::Other(format!(
+                        "Sequence index limit ({}) reached: geometry is too sparse \
+                         relative to bounding box. Use algorithm = \"routing\" or a \
+                         smaller master_bbox.",
+                        S::INDEX_LIMIT
+                    )));
+                }
+                let (sx, sy) = seq.xy(scan_idx);
+                let current_idx = scan_idx;
+                scan_idx += 1; // safe: scan_idx < S::INDEX_LIMIT <= 2^53
 
                 // division by 2^32 for double precision, floating point representation
                 let u = sx as f64 * (1.0 / 4_294_967_296.0);
                 let v = sy as f64 * (1.0 / 4_294_967_296.0);
 
                 let cand_lon = root_cell.xmin + u * lon_range;
-                let cand_lat = s_to_lat(root_cell.ymin + v * s_range);
-
-                scan_idx = scan_idx.checked_add(1).ok_or_else(|| {
-                    Error::Other("Sobol index overflow (2^32): geometry is too sparse relative to bounding box".into())
-                })?;
+                let cand_s = root_cell.ymin + v * s_range;
 
                 // Bounding box pre-filter
                 if cand_lon < poly_xmin
                     || cand_lon > poly_xmax
-                    || cand_lat < poly_ymin
-                    || cand_lat > poly_ymax
+                    || cand_s < poly_smin
+                    || cand_s > poly_smax
                 {
                     continue;
                 }
+                let cand_lat = s_to_lat(cand_s);
 
                 if locator.contains(cand_lon, cand_lat) {
                     lons.push(cand_lon);
                     lats.push(cand_lat);
-                    indices.push(i32::try_from(scan_idx - 1).map_err(|_| {
-                        Error::Other(
-                            "Sobol rank exceeds R's integer range (2^31 - 1); \
-                           use algorithm = \"routing\" or a smaller master_bbox."
-                                .into(),
-                        )
-                    })?);
+                    indices.push(current_idx);
                 }
             }
 
@@ -984,10 +1082,7 @@ pub fn sample_sobol_from_wkb(
         "routing" => {
             let mut targets = Vec::with_capacity(target_n);
             for i in 0..target_n {
-                let rx = sobol_raw(i as u32, 0);
-                let ry = sobol_raw(i as u32, 1);
-                let sx = owen_scramble(rx, seed_x);
-                let sy = owen_scramble(ry, seed_y);
+                let (sx, sy) = seq.xy(i as u64);
                 let m64 = morton_interleave(sx, sy);
 
                 let u = (m64 >> 11) as f64 / (1u64 << 53) as f64;
@@ -1013,15 +1108,14 @@ pub fn sample_sobol_from_wkb(
 
             let lons: Vec<f64> = targets.iter().map(|t| t.lon).collect();
             let lats: Vec<f64> = targets.iter().map(|t| s_to_lat(t.lat)).collect();
-            let indices: Vec<i32> = targets.iter().map(|t| t.id as i32).collect();
+            let indices: Vec<u64> = targets.iter().map(|t| t.id as u64).collect();
 
             (lons, lats, indices, target_n as f64, 1.0)
         }
         "warp" => {
             let mut targets = Vec::with_capacity(target_n);
             for i in 0..target_n {
-                let sx = owen_scramble(sobol_raw(i as u32, 0), seed_x);
-                let sy = owen_scramble(sobol_raw(i as u32, 1), seed_y);
+                let (sx, sy) = seq.xy(i as u64);
                 targets.push(WarpPoint {
                     id: i,
                     u1: sx as f64 * INV_2_32,
@@ -1045,7 +1139,7 @@ pub fn sample_sobol_from_wkb(
 
             let lons: Vec<f64> = targets.iter().map(|t| t.lon).collect();
             let lats: Vec<f64> = targets.iter().map(|t| s_to_lat(t.lat)).collect();
-            let indices: Vec<i32> = targets.iter().map(|t| t.id as i32).collect();
+            let indices: Vec<u64> = targets.iter().map(|t| t.id as u64).collect();
 
             (lons, lats, indices, target_n as f64, 1.0)
         }
@@ -1057,7 +1151,13 @@ pub fn sample_sobol_from_wkb(
         }
     };
 
-    let df = data_frame!(lon = lons, lat = lats, rank = indices);
+    // `rank` is an R integer whenever every rank fits (always the case for
+    // routing / warp, and for acceptance below 2^31 scanned indices), and a
+    // double beyond that.
+    let df: Robj = match pack_ranks(&indices)? {
+        Ranks::Int(rank) => data_frame!(lon = lons, lat = lats, rank = rank),
+        Ranks::Real(rank) => data_frame!(lon = lons, lat = lats, rank = rank),
+    };
     let mut df_robj: Robj = df;
     df_robj.set_attrib("seed", seed)?;
     df_robj.set_attrib("n", n)?;
@@ -1091,6 +1191,20 @@ mod tests {
     }
 
     // ── Direction vector correctness ─────────────────────────────────────────
+
+    #[test]
+    fn ranks_are_integer_when_they_fit_and_double_beyond() {
+        assert!(matches!(pack_ranks(&[]), Ok(Ranks::Int(_))));
+        assert!(matches!(
+            pack_ranks(&[0, 5, i32::MAX as u64]),
+            Ok(Ranks::Int(_))
+        ));
+        match pack_ranks(&[0, i32::MAX as u64 + 1, 1 << 40]).unwrap() {
+            Ranks::Real(v) => assert_eq!(v, vec![0.0, 2_147_483_648.0, 1_099_511_627_776.0]),
+            Ranks::Int(_) => panic!("expected a double rank"),
+        }
+        assert!(pack_ranks(&[MAX_EXACT_RANK]).is_err());
+    }
 
     #[test]
     fn dim0_is_van_der_corput() {
