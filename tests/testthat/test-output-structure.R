@@ -73,6 +73,27 @@ test_that("sampler returns a data.frame with correct columns", {
 
 })
 
+test_that("sample_grts returns the same structure as sample_sobol", {
+  skip_if_not_installed("sf")
+  wkb <- create_test_wkb()
+  for (alg in algorithms) {
+    g <- sample_grts(wkb, n = 5, seed = 42, algorithm = alg)
+    s <- sample_sobol(wkb, n = 5, seed = 42, algorithm = alg)
+    expect_s3_class(g, "data.frame")
+    expect_equal(names(g), c("lon", "lat", "rank"))
+    expect_equal(nrow(g), 5L)
+    expect_type(g$lon, "double")
+    expect_type(g$lat, "double")
+    expect_type(g$rank, "integer")
+    expect_equal(sort(names(attributes(g))), sort(names(attributes(s))))
+    expect_equal(attr(g, "n"), 5L)
+    expect_equal(attr(g, "algorithm"), alg)
+    expect_equal(names(attr(g, "bbox")), c("xmin", "ymin", "xmax", "ymax"))
+    expect_equal(g$rank, sort(g$rank))
+    expect_true(all(g$lon >= 0 & g$lon <= 1 & g$lat >= 0 & g$lat <= 1))
+  }
+})
+
 
 test_that("attribute containment echoes the input argument", {
   skip_if_not_installed("sf")

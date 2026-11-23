@@ -23,3 +23,13 @@ create_tiny_wkb <- function() {
   )
   sf::st_as_binary(sf::st_sfc(poly, crs = 4326), EWKB = FALSE)[[1]]
 }
+
+rect_wkb <- function(xmin, ymin, xmax, ymax) {
+  poly <- sf::st_polygon(list(rbind(
+    c(xmin, ymin), c(xmax, ymin), c(xmax, ymax), c(xmin, ymax), c(xmin, ymin)
+  )))
+  sf::st_as_binary(sf::st_sfc(poly, crs = 4326), EWKB = FALSE)[[1]]
+}
+
+algorithms <- c("acceptance sampling", "warp", "routing")
+
