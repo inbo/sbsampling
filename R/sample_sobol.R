@@ -152,7 +152,13 @@ sample_sobol <- function(
     algorithm = algorithm
   )
 
-  # Attach standard names to bbox attributes
+  finish_continuous(res_df, master_bbox)
+}
+
+# Shared post-processing of the continuous samplers (sample_sobol(),
+# sample_grts()): names the bbox attributes and warns when the polygon
+# extends beyond `master_bbox`.
+finish_continuous <- function(res_df, master_bbox) {
   for (attr_name in c("bbox", "sequence_bbox")) {
     bb <- attr(res_df, attr_name)
     if (!is.null(bb)) {
@@ -179,8 +185,6 @@ sample_sobol <- function(
   }
   res_df
 }
-
-
 
 is_valid_bbox <- function(bbox) {
   is.null(bbox) || (

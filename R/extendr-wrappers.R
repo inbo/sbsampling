@@ -5,6 +5,13 @@
 #' @useDynLib sbsampling, .registration = TRUE
 NULL
 
+#' GRTS-type spatially balanced sample of a polygon (internal C-ABI function).
+#'
+#' Same contract as `sample_sobol_from_wkb`, with the scrambled Sobol sequence
+#' replaced by a nested-uniformly scrambled base-4 van der Corput sequence.
+#' @noRd
+sample_grts_from_wkb <- function(wkb_bytes, n, seed, master_bbox, algorithm) .Call(wrap__sample_grts_from_wkb, wkb_bytes, n, seed, master_bbox, algorithm)
+
 #' geometry -> coverage
 #' @noRd
 h3_coverage <- function(wkb_bytes, res, containment) .Call(wrap__h3_coverage, wkb_bytes, res, containment)
