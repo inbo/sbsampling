@@ -808,6 +808,53 @@ fn route_warp(
 }
 
 // ---------------------------------------------------------------------------
+// Index plan (acceptance-sampling acceleration)
+// ---------------------------------------------------------------------------
+
+/// Axis-aligned region of the unit square (u, v) = (x / 2^32, y / 2^32) that
+/// contains every candidate the polygon bounding-box filter can accept.
+/// It is padded by a small absolute margin so that pruning is conservative.
+pub(crate) struct UnitRegion {
+    pub u_lo: f64,
+    pub u_hi: f64,
+    pub v_lo: f64,
+    pub v_hi: f64,
+}
+
+impl UnitRegion {
+    /// Does the dyadic cell (cx, cy) at quadtree `level` (cell side 2^-level)
+    /// meet the region? Exact for level <= 52.
+    #[inline]
+    pub(crate) fn intersects_cell(&self, cx: u64, cy: u64, level: u32) -> bool {
+        let side = 1.0 / (1u64 << level) as f64;
+        cx as f64 * side <= self.u_hi
+            && (cx + 1) as f64 * side >= self.u_lo
+            && cy as f64 * side <= self.v_hi
+            && (cy + 1) as f64 * side >= self.v_lo
+    }
+}
+
+/// The indices to visit: `i = pass * 4^log4_period + r` for `r` in `residues`
+/// (sorted ascending, each < 4^log4_period) and `pass = 0, 1, 2, ...`.
+pub(crate) struct IndexPlan {
+    pub log4_period: u32,
+    pub residues: Vec<u64>,
+    /// `residues.len() / 4^log4_period`: the share of indices that is visited.
+    pub fraction: f64,
+}
+
+impl IndexPlan {
+    /// Visit every index.
+    pub(crate) fn all() -> Self {
+        Self {
+            log4_period: 0,
+            residues: vec![0],
+            fraction: 1.0,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Sequence abstraction
 // ---------------------------------------------------------------------------
 
@@ -824,10 +871,18 @@ pub(crate) trait Sequence {
     /// representable as R doubles.
     const INDEX_LIMIT: u64;
 
-    /// Refuse acceptance sampling when the expected number of scanned indices
-    /// exceeds this (a run-time guard, leaving room for sampling variance
-    /// below `INDEX_LIMIT`).
+    /// Refuse acceptance sampling when the expected number of *evaluated*
+    /// candidates exceeds this (a run-time guard).
     const MAX_EXPECTED_SCAN: f64;
+
+    /// Optional acceleration of acceptance sampling: the subset of indices
+    /// that can land in `region`. The scan then visits only the indices
+    /// `i = pass * 4^k + r` with `r` in the plan, in increasing order, so the
+    /// accepted points and their ranks are identical to a scan of every
+    /// index. The default plan visits every index.
+    fn index_plan(&self, _region: &UnitRegion) -> IndexPlan {
+        IndexPlan::all()
+    }
 
     /// Scrambled coordinates of element `index` (< `INDEX_LIMIT`), as
     /// fractions of 2^32 in [0, 1).
@@ -1015,67 +1070,117 @@ pub(crate) fn sample_from_wkb<S: Sequence>(
             // sequence domain covered by the polygon (equal-area plane).
             let root_area = (root_cell.xmax - root_cell.xmin) * (root_cell.ymax - root_cell.ymin);
             let expected_scan = target_n as f64 * root_area / total_area;
-            if expected_scan > S::MAX_EXPECTED_SCAN {
+            let lon_range = root_cell.xmax - root_cell.xmin;
+            let s_range = root_cell.ymax - root_cell.ymin;
+
+            // The part of the sequence's unit square that the bounding-box
+            // filter below can accept, padded by 1e-9 (degrees / authalic
+            // units) so that the plan never prunes a candidate the filter
+            // would have accepted.
+            let (m_lon, m_s) = (1.0e-9 / lon_range, 1.0e-9 / s_range);
+            let region = UnitRegion {
+                u_lo: ((poly_xmin - root_cell.xmin) / lon_range - m_lon).max(0.0),
+                u_hi: ((poly_xmax - root_cell.xmin) / lon_range + m_lon).min(1.0),
+                v_lo: ((lat_to_s(poly_ymin) - root_cell.ymin) / s_range - m_s).max(0.0),
+                v_hi: ((lat_to_s(poly_ymax) - root_cell.ymin) / s_range + m_s).min(1.0),
+            };
+            let plan = seq.index_plan(&region);
+            if plan.residues.is_empty() {
+                return Err(Error::Other(
+                    "sequence index plan is empty: no candidate can fall inside the geometry"
+                        .into(),
+                ));
+            }
+
+            // Cost guard on the candidates that are actually evaluated.
+            let expected_evals = expected_scan * plan.fraction;
+            if expected_evals > S::MAX_EXPECTED_SCAN {
                 return Err(Error::Other(format!(
                     "acceptance sampling would need about {:.1e} sequence indices \
                      (limit {:.1e}): the geometry covers too small a part of the \
                      sequence domain. Use algorithm = \"routing\" or a smaller \
                      master_bbox.",
-                    expected_scan,
+                    expected_evals,
                     S::MAX_EXPECTED_SCAN
                 )));
             }
-            // Built after the scan-count guard so hopeless requests fail fast.
+            // Variance room below the hard index limit of the sequence.
+            if expected_scan > 0.25 * S::INDEX_LIMIT as f64 {
+                return Err(Error::Other(format!(
+                    "acceptance sampling would reach sequence index {:.1e}, close to \
+                     the sequence limit {:.1e}: the geometry covers too small a part \
+                     of the sequence domain. Use algorithm = \"routing\" or a smaller \
+                     master_bbox.",
+                    expected_scan,
+                    S::INDEX_LIMIT as f64
+                )));
+            }
+            // Built after the guards so hopeless requests fail fast.
             let locator = PointLocator::new(&geom);
 
             let mut lons = Vec::with_capacity(target_n);
             let mut lats = Vec::with_capacity(target_n);
-            let mut indices = Vec::with_capacity(target_n);
+            let mut indices: Vec<u64> = Vec::with_capacity(target_n);
 
-            let lon_range = root_cell.xmax - root_cell.xmin;
-            let s_range = root_cell.ymax - root_cell.ymin;
+            let period: u64 = 1u64 << (2 * plan.log4_period);
+            let limit_err = || {
+                Error::Other(format!(
+                    "Sequence index limit ({}) reached: geometry is too sparse \
+                     relative to bounding box. Use algorithm = \"routing\" or a \
+                     smaller master_bbox.",
+                    S::INDEX_LIMIT
+                ))
+            };
 
-            let mut scan_idx: u64 = 0;
+            // Indices are visited in increasing order, so the accepted points
+            // are those of a scan of every index; the plan only skips indices
+            // whose candidate lies outside the bounding box.
+            let mut last_index: u64 = 0;
             let poly_smin = lat_to_s(poly_ymin);
             let poly_smax = lat_to_s(poly_ymax);
-            while lons.len() < target_n {
-                if scan_idx >= S::INDEX_LIMIT {
-                    return Err(Error::Other(format!(
-                        "Sequence index limit ({}) reached: geometry is too sparse \
-                         relative to bounding box. Use algorithm = \"routing\" or a \
-                         smaller master_bbox.",
-                        S::INDEX_LIMIT
-                    )));
-                }
-                let (sx, sy) = seq.xy(scan_idx);
-                let current_idx = scan_idx;
-                scan_idx += 1; // safe: scan_idx < S::INDEX_LIMIT <= 2^53
+            'scan: for pass in 0u64.. {
+                let base = pass
+                    .checked_mul(period)
+                    .filter(|&b| b < S::INDEX_LIMIT)
+                    .ok_or_else(limit_err)?;
+                for &r in &plan.residues {
+                    let idx = base + r;
+                    if idx >= S::INDEX_LIMIT {
+                        return Err(limit_err());
+                    }
+                    let (sx, sy) = seq.xy(idx);
 
-                // division by 2^32 for double precision, floating point representation
-                let u = sx as f64 * (1.0 / 4_294_967_296.0);
-                let v = sy as f64 * (1.0 / 4_294_967_296.0);
+                    // division by 2^32 for double precision, floating point representation
+                    let u = sx as f64 * (1.0 / 4_294_967_296.0);
+                    let v = sy as f64 * (1.0 / 4_294_967_296.0);
 
-                let cand_lon = root_cell.xmin + u * lon_range;
-                let cand_s = root_cell.ymin + v * s_range;
+                    let cand_lon = root_cell.xmin + u * lon_range;
+                    let cand_s = root_cell.ymin + v * s_range;
 
-                // Bounding box pre-filter
-                if cand_lon < poly_xmin
-                    || cand_lon > poly_xmax
-                    || cand_s < poly_smin
-                    || cand_s > poly_smax
-                {
-                    continue;
-                }
-                let cand_lat = s_to_lat(cand_s);
-
-                if locator.contains(cand_lon, cand_lat) {
-                    lons.push(cand_lon);
-                    lats.push(cand_lat);
-                    indices.push(current_idx);
+                    // Bounding box pre-filter
+                    if cand_lon < poly_xmin
+                        || cand_lon > poly_xmax
+                        || cand_s < poly_smin
+                        || cand_s > poly_smax
+                    {
+                        continue;
+                    }
+                    let cand_lat = s_to_lat(cand_s);
+                    if locator.contains(cand_lon, cand_lat) {
+                        lons.push(cand_lon);
+                        lats.push(cand_lat);
+                        indices.push(idx);
+                        if lons.len() == target_n {
+                            last_index = idx;
+                            break 'scan;
+                        }
+                    }
                 }
             }
 
-            let scanned = scan_idx as f64;
+            // Virtual scan length: the number of indices of the full sequence
+            // up to and including the last accepted one (as for a plain scan).
+            let scanned = (last_index + 1) as f64;
             let acc_rate = target_n as f64 / scanned;
             (lons, lats, indices, scanned, acc_rate)
         }

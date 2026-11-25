@@ -44,6 +44,21 @@
 #' independently, including swaps of the two axes, whereas the scramble of
 #' [sample_sobol()] acts per axis.
 #'
+#' @section Sparse polygons:
+#' For `"acceptance sampling"` the cost per accepted point is not the
+#' `1 / fill` of a plain scan.
+#' The cell of the sequence at quadtree level `k` is determined by the `k`
+#' lowest base-4 digits of the index, so only a small, precomputed set of
+#' residues modulo `4^k` can land inside the bounding box of a small polygon.
+#' Only those indices are evaluated.
+#' The accepted points and their `rank` are exactly those of a scan of every
+#' index, so samples remain consistent across polygons sharing a `master_bbox`.
+#' A 10 m x 10 m polygon in a master bounding box the size of Flanders needs a
+#' few dozen evaluations instead of billions.
+#' `indices_scanned` reports the length of the virtual scan (last `rank` + 1) and
+#' `acceptance_rate` the corresponding `n / indices_scanned`.
+#' [sample_sobol()] has no such structure and scans every index.
+#'
 #' @section Prefix stability:
 #' Calling with the same `seed` and a larger `n` on the **same polygon**
 #' returns a sample whose first rows equal the smaller sample.
@@ -58,10 +73,10 @@
 #' attributes `seed`, `n`, `algorithm`, `bbox`, `sequence_bbox`,
 #' `indices_scanned` and `acceptance_rate`.
 #' The `indices_scanned` attribute counts the sequence indices that were
-#' evaluated.
-#' Unlike [sample_sobol()], the index space is not limited to `2^32`: acceptance
-#' sampling may scan up to `2^53` indices (guarded by an expected-scan limit of
-#' `1e9`).
+#' evaluated, whatever the sequence.
+#' Unlike [sample_sobol()], the index space is not limited to `2^32`: the
+#' virtual scan may reach `2^53` indices (guarded by a limit on the number of
+#' evaluated candidates, `1e9`).
 #' `rank` is an integer, and becomes a double only when an accepted index
 #' exceeds `2^31 - 1`.
 #'

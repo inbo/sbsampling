@@ -45,10 +45,10 @@ A \code{data.frame} with the same columns and attributes as
 attributes \code{seed}, \code{n}, \code{algorithm}, \code{bbox}, \code{sequence_bbox},
 \code{indices_scanned} and \code{acceptance_rate}.
 The \code{indices_scanned} attribute counts the sequence indices that were
-evaluated.
-Unlike \code{\link[=sample_sobol]{sample_sobol()}}, the index space is not limited to \code{2^32}: acceptance
-sampling may scan up to \code{2^53} indices (guarded by an expected-scan limit of
-\code{1e9}).
+evaluated, whatever the sequence.
+Unlike \code{\link[=sample_sobol]{sample_sobol()}}, the index space is not limited to \code{2^32}: the
+virtual scan may reach \code{2^53} indices (guarded by a limit on the number of
+evaluated candidates, \code{1e9}).
 \code{rank} is an integer, and becomes a double only when an accepted index
 exceeds \code{2^31 - 1}.
 }
@@ -82,6 +82,23 @@ shapes, \verb{a + b = 2k}), so its marginal and thin-rectangle balance is better
 The scramble used here permutes the four quadrants of every cell
 independently, including swaps of the two axes, whereas the scramble of
 \code{\link[=sample_sobol]{sample_sobol()}} acts per axis.
+}
+
+\section{Sparse polygons}{
+
+For \code{"acceptance sampling"} the cost per accepted point is not the
+\code{1 / fill} of a plain scan.
+The cell of the sequence at quadtree level \code{k} is determined by the \code{k}
+lowest base-4 digits of the index, so only a small, precomputed set of
+residues modulo \code{4^k} can land inside the bounding box of a small polygon.
+Only those indices are evaluated.
+The accepted points and their \code{rank} are exactly those of a scan of every
+index, so samples remain consistent across polygons sharing a \code{master_bbox}.
+A 10 m x 10 m polygon in a master bounding box the size of Flanders needs a
+few dozen evaluations instead of billions.
+\code{indices_scanned} reports the length of the virtual scan (last \code{rank} + 1) and
+\code{acceptance_rate} the corresponding \code{n / indices_scanned}.
+\code{\link[=sample_sobol]{sample_sobol()}} has no such structure and scans every index.
 }
 
 \section{Prefix stability}{
