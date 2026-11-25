@@ -753,18 +753,23 @@ ref_unit <- matrix(runif(4000), ncol = 2)
 # ED stays flat
 sq_bench <- do.call(rbind, lapply(0:7, function(k) {
   side <- 0.5^k
-  wkb <- make_square_wkb(0, 0, side)
-  s_acc <- sample_sobol(
-    wkb, n = 32, seed = 123151, master_bbox = master,
-    algorithm = "acceptance sampling"
+  x0 <- 0
+  y0 <- 0
+  wkb <- make_square_wkb(x0, y0, side)
+  time <- bench::mark(
+      s_acc <- sample_sobol(
+        wkb, n = 32, seed = 123151, master_bbox = master,
+        algorithm = "acceptance sampling"
+      ),
+      iterations = 1
   )
-  pts <- cbind(s_acc$lon / side, s_acc$lat / side)
-
+  pts <- cbind((s_acc$lon - x0) / side, (s_acc$lat - y0) / side)
   data.frame(
     step = k,
     fill_ratio = side^2,
-    sobol_scanned = attr(s_acc, "sobol_scanned"),
-    norm_energy_dist = energy_dist(pts, ref_unit)
+    indices_scanned = attr(s_acc, "indices_scanned"),
+    norm_energy_dist = energy_dist(pts, ref_unit),
+    time = time$median
   )
 }))
 
@@ -804,7 +809,8 @@ pivotal_w <- 1 - sqrt(1 - pivotal_area)
 ws <- pivotal_w * c(2, 1, 1 / 2)
 algorithms <- c("acceptance sampling", "warp", "routing")
 
-# Pre-compute reference samples for the widest overlapping strip (w = 0.1)
+# Pre-compute reference samples for the widest overlapping strip
+# (ws[1] = 0.157)
 wkb_ref_strip <- make_strip_wkb(ws[1])
 ref_samples <- setNames(
   lapply(algorithms, function(alg) {
@@ -825,12 +831,14 @@ strip_bench <- do.call(rbind, lapply(ws, function(w) {
   )
 
   do.call(rbind, lapply(algorithms, function(alg) {
-    s <- sample_sobol(
-      wkb_strip, n = n, seed = 12561,
-      master_bbox = master, algorithm = alg
+    time <- bench::mark(
+      s <- sample_sobol(
+        wkb_strip, n = n, seed = 12561,
+        master_bbox = master, algorithm = alg
+      ),
+      iterations = 1
     )
-
-    # Count exact coordinate matches with the overlapping w = 0.1 sample
+    # Count exact coordinate matches with the overlapping ws = 0.0157 sample
     s_ref <- ref_samples[[alg]]
     n_shared <- sum(
       paste(s$lon, s$lat) %in% paste(s_ref$lon, s_ref$lat)
@@ -840,9 +848,10 @@ strip_bench <- do.call(rbind, lapply(ws, function(w) {
       w = w,
       fill_ratio = 2 * w - w^2,
       algorithm = alg,
-      sobol_scanned = attr(s, "sobol_scanned"),
+      indices_scanned = attr(s, "indices_scanned"),
       energy_dist = energy_dist(cbind(s$lon, s$lat), ref_pts),
-      shared_with_largest_w = n_shared
+      shared_with_largest_w = n_shared,
+      time = time$median
     )
   }))
 }))
