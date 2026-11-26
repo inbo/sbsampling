@@ -155,9 +155,9 @@ sample_sobol <- function(
   finish_continuous(res_df, master_bbox)
 }
 
-#' Shared post-processing of the continuous samplers (sample_sobol(),
-#' sample_srs(), sample_grts()):
-#' names the bbox attributes and warns when the polygon extends beyond
+#' Shared post-processing of the continuous samplers (`sample_sobol()`,
+#' `sample_srs()`, `sample_grts()`):
+#' names the bounding box attributes and warns when the polygon extends beyond
 #' `master_bbox`.
 #' @noRd
 #' @keywords internal

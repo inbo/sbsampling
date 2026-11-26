@@ -97,4 +97,3 @@ test_that("GRTS and Sobol give different samples for the same seed", {
     sample_sobol(wkb, n = 8, seed = 42)$lon
   ))
 })
-

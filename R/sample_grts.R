@@ -55,8 +55,8 @@
 #' index, so samples remain consistent across polygons sharing a `master_bbox`.
 #' A 10 m x 10 m polygon in a master bounding box the size of Flanders needs a
 #' few dozen evaluations instead of billions.
-#' `indices_scanned` reports the length of the virtual scan (last `rank` + 1) and
-#' `acceptance_rate` the corresponding `n / indices_scanned`.
+#' `indices_scanned` reports the length of the virtual scan (last `rank` + 1)
+#' and `acceptance_rate` the corresponding `n / indices_scanned`.
 #' [sample_sobol()] has no such structure and scans every index.
 #'
 #' @section Prefix stability:
@@ -64,7 +64,7 @@
 #' returns a sample whose first rows equal the smaller sample.
 #' Consecutive subsets of the sequence are spatially balanced.
 #'
-#' @inheritSection sample_sobol Master bounding box
+#ust @inheritSection sample_sobol Master bounding box
 #' @inheritSection sample_sobol Area-equal sampling
 #' @inheritSection sample_sobol Coordinate system
 #'

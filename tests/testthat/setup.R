@@ -32,4 +32,3 @@ rect_wkb <- function(xmin, ymin, xmax, ymax) {
 }
 
 algorithms <- c("acceptance sampling", "warp", "routing")
-

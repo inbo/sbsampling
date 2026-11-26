@@ -53,7 +53,7 @@
 #' simple random sample of the same finite set of cells instead.
 #'
 #' @section Random number stream:
-#' The stream is a counter-based SplitMix64 generator keyed by `seed` with
+#' The stream is a counter-based `SplitMix64` generator keyed by `seed` with
 #' domain separation from the Sobol and GRTS streams, so replicate `k` of the
 #' balanced samplers and of this one are independent.
 #'

@@ -74,4 +74,3 @@ test_that("master_bbox covering polygon bbox does not warn", {
     sample_sobol(wkb, n = 10, seed = 1, master_bbox = c(0, 0, 2, 2))
   )
 })
-

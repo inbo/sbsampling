@@ -251,5 +251,3 @@ test_that("sort keys do not depend on the other cells or on input order", {
   sub <- sample_hex(cells = as.vector(m[, idx]), n = length(idx), seed = 42)
   expect_equal(sub$sort_key, full$sort_key[match(sub$cell, full$cell)])
 })
-
-

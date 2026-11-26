@@ -757,11 +757,11 @@ sq_bench <- do.call(rbind, lapply(0:7, function(k) {
   y0 <- 0
   wkb <- make_square_wkb(x0, y0, side)
   time <- bench::mark(
-      s_acc <- sample_sobol(
-        wkb, n = 32, seed = 123151, master_bbox = master,
-        algorithm = "acceptance sampling"
-      ),
-      iterations = 1
+    s_acc <- sample_sobol(
+      wkb, n = 32, seed = 123151, master_bbox = master,
+      algorithm = "acceptance sampling"
+    ),
+    iterations = 1
   )
   pts <- cbind((s_acc$lon - x0) / side, (s_acc$lat - y0) / side)
   data.frame(
@@ -810,7 +810,6 @@ ws <- pivotal_w * c(2, 1, 1 / 2)
 algorithms <- c("acceptance sampling", "warp", "routing")
 
 # Pre-compute reference samples for the widest overlapping strip
-# (ws[1] = 0.157)
 wkb_ref_strip <- make_strip_wkb(ws[1])
 ref_samples <- setNames(
   lapply(algorithms, function(alg) {
