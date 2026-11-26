@@ -5,6 +5,7 @@ mod grts;
 mod rng;
 mod sample_hex;
 mod sobol;
+mod srs;
 
 // ---------------------------------------------------------------------------
 // extendr module registration
@@ -15,4 +16,5 @@ extendr_module! {
     use grts;
     use sample_hex;
     use sobol;
+    use srs;
 }

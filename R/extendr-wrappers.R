@@ -71,4 +71,12 @@ sample_hex_from_cells <- function(cells_bytes, n, global_seed, area_correction) 
 
 sample_sobol_from_wkb <- function(wkb_bytes, n, seed, master_bbox, algorithm) .Call(wrap__sample_sobol_from_wkb, wkb_bytes, n, seed, master_bbox, algorithm)
 
+#' Simple random sample (i.i.d. uniform by area) of a polygon (internal C-ABI
+#' function).
+#'
+#' Same contract as `sample_sobol_from_wkb`, with the scrambled Sobol sequence
+#' replaced by an i.i.d. stream.
+#' @noRd
+sample_srs_from_wkb <- function(wkb_bytes, n, seed, master_bbox, algorithm) .Call(wrap__sample_srs_from_wkb, wkb_bytes, n, seed, master_bbox, algorithm)
+
 # nolint end
