@@ -1,99 +1,96 @@
 # test-reproducibility.R
-# Tests that sampler output is deterministic for a given seed, differs
-# across seeds and seeds are cross-platform stable
+# Every pinned value of the package lives here (cross-platform golden values),
+# plus seed behaviour. If a golden value changes, every sample changes.
 
 # ---------------------------------------------------------------------------
-# 1. Snapshot — cross-OS portability anchor
+# 1. Golden values
 # ---------------------------------------------------------------------------
+# style = "serialize" captures column types, float bit patterns and
+# attributes. One named test per variant: reordering never shifts a key.
 
-test_that("output is strictly portable across OS architectures", {
-  skip_if_not_installed("sf")
-  test_wkb <- create_test_wkb()
-  sample_hex_out <- sample_hex(
-    wkb         = test_wkb,
-    n           = 5,
-    resolution  = 4,
-    containment = "centroid",
-    seed        = 42
-  )
-  # style = "serialize" captures exact binary equivalence including column
-  # types, float bit patterns, and attribute values.
-  expect_snapshot_value(sample_hex_out, style = "serialize")
-
-  for (alg in algorithms) {
+for (v in cont_variants()) {
+  test_that(paste("snapshot:", v$label), {
     expect_snapshot_value(
-      sample_sobol(test_wkb, n = 5, seed = 42, algorithm = alg),
+      v$run(create_test_wkb(), n = 5, seed = 42),
       style = "serialize"
     )
-  }
+  })
+}
 
-  for (alg in algorithms) {
-    expect_snapshot_value(
-      sample_grts(test_wkb, n = 5, seed = 42, algorithm = alg),
-      style = "serialize"
-    )
-  }
+test_that("snapshot: hex sample", {
+  expect_snapshot_value(
+    sample_hex(
+      create_test_wkb(), n = 5, resolution = 4, containment = "centroid",
+      seed = 42
+    ),
+    style = "serialize"
+  )
+})
+
+test_that("snapshot: coverage bytes", {
+  expect_snapshot_value(
+    get_coverage_hex(create_test_wkb(), resolution = 4,
+                     containment = "centroid"),
+    style = "serialize"
+  )
+})
+
+test_that("snapshot: hex sort keys of a whole coverage", {
+  r <- hex_full(seed = 215215)
+  expect_snapshot_value(setNames(r$sort_key, r$cell), style = "deparse")
+})
+
+test_that("res-15 sort keys are pinned across base cells and a pentagon", {
+  # Expected keys come from an independent re-implementation of the key
+  # (base-cell shuffle, per-parent permutations, bit layout), seed = 42.
+  # Listed in ascending key order, which is the output order.
+  expected <- c(
+    "8f464b968480463" = "000206966a2dc89f", # Honolulu
+    "8f7eb57221acba8" = "0003762b286a81b3", # near antimeridian
+    "8ff2938565b506e" = "00052c403d32a73e", # near south pole
+    "8f0326222a584e8" = "00085a58c61d4127", # near north pole
+    "8f0800000000000" = "0008a4262a862d46", # pentagon (base cell 4)
+    "8f66d33ab84b8db" = "0008f4d94631820c", # Quito
+    "8f1fa4418c6905a" = "000a61af12d8a834", # Brussels
+    "8fbe0e35cb15192" = "000d25a93602b308"  # Sydney
+  )
+  r <- sample_hex(
+    cells = h3_hex_to_raw(names(expected)),
+    n = length(expected),
+    seed = 42
+  )
+  expect_equal(setNames(r$sort_key, r$cell), expected)
 })
 
 # ---------------------------------------------------------------------------
-# 2. Within session test
+# 2. Seeds
 # ---------------------------------------------------------------------------
 
-test_that("same seed produces identical results across calls", {
-  skip_if_not_installed("sf")
+test_that("same seed is identical, different seeds differ (continuous)", {
   wkb <- create_test_wkb()
-  r1 <- sample_hex(wkb, n = 5, resolution = 4, seed = 42)
-  r2 <- sample_hex(wkb, n = 5, resolution = 4, seed = 42)
-  expect_equal(r1, r2)
-
-  r1 <- sample_hex(
-    wkb, n = 100, resolution = 6, area_correction = TRUE, seed = 7
-  )
-  r2 <- sample_hex(
-    wkb, n = 100, resolution = 6, area_correction = TRUE, seed = 7
-  )
-  expect_equal(r1, r2)
-
-  for (alg in algorithms) {
-    r1 <- sample_sobol(wkb, n = 8, seed = 42, algorithm = alg)
-    r2 <- sample_sobol(wkb, n = 8, seed = 42, algorithm = alg)
-    expect_equal(r1, r2)
-  }
-  for (alg in algorithms) {
-    r1 <- sample_grts(wkb, n = 8, seed = 42, algorithm = alg)
-    r2 <- sample_grts(wkb, n = 8, seed = 42, algorithm = alg)
-    expect_equal(r1, r2)
+  for (v in cont_variants()) {
+    r1 <- v$run(wkb, 8, 42)
+    expect_equal(r1, v$run(wkb, 8, 42), info = v$label)
+    expect_false(identical(v$run(wkb, 8, 1)$lon, v$run(wkb, 8, 2)$lon),
+                 info = v$label)
   }
 })
 
-test_that("different seeds produce different selections", {
-  skip_if_not_installed("sf")
+test_that("same seed is identical, different seeds differ (hex)", {
   wkb <- create_test_wkb()
-  r1 <- sample_hex(wkb, n = 5, resolution = 4, seed = 1)
-  r2 <- sample_hex(wkb, n = 5, resolution = 4, seed = 2)
-  expect_false(identical(r1$cell, r2$cell))
-
-  r1 <- sample_hex(wkb, n = 5, resolution = 4, area_correction = TRUE, seed = 7)
-  r2 <- sample_hex(wkb, n = 5, resolution = 4, area_correction = TRUE, seed = 8)
-  expect_false(identical(r1$cell, r2$cell))
-
-  for (alg in algorithms) {
-    r1 <- sample_sobol(wkb, n = 8, seed = 1, algorithm = alg)
-    r2 <- sample_sobol(wkb, n = 8, seed = 2, algorithm = alg)
-    expect_false(identical(r1$lon, r2$lon))
+  hx <- function(seed, ac = FALSE, n = 5, res = 4) {
+    sample_hex(wkb, n = n, resolution = res, area_correction = ac, seed = seed)
   }
-  for (alg in algorithms) {
-    r1 <- sample_grts(wkb, n = 8, seed = 1, algorithm = alg)
-    r2 <- sample_grts(wkb, n = 8, seed = 2, algorithm = alg)
-    expect_false(identical(r1$lon, r2$lon))
-  }
+  expect_equal(hx(42), hx(42))
+  expect_equal(hx(7, TRUE, 100, 6), hx(7, TRUE, 100, 6))
+  expect_false(identical(hx(1)$cell, hx(2)$cell))
+  expect_false(identical(hx(7, TRUE)$cell, hx(8, TRUE)$cell))
 })
 
-test_that("GRTS and Sobol give different samples for the same seed", {
-  skip_if_not_installed("sf")
+test_that("sobol, grts and srs use independent streams for the same seed", {
   wkb <- create_test_wkb()
-  expect_false(identical(
-    sample_grts(wkb, n = 8, seed = 42)$lon,
-    sample_sobol(wkb, n = 8, seed = 42)$lon
-  ))
+  lon <- lapply(sampler_fns, function(f) {
+    f(wkb, n = 8, seed = 42, algorithm = "acceptance sampling")$lon
+  })
+  expect_length(unique(lon), length(sampler_fns))
 })
