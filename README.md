@@ -86,16 +86,24 @@ remotes::install_git("https://github.com/inbo/sbsampling")
 
 ## Sampling algorithms
 
-`sample_sobol()` is the main function for sampling from a continuous
-spatial domain. `sample_hex()` is for sampling from a discretised
-spatial domain.
+`sample_sobol()` and `sample_grts()` are the main functions for sampling
+from a continuous spatial domain. `sample_hex()` is for sampling from a
+discretised spatial domain.
 
 | Function | Domain | Rejection | Prefix stable | Master sample across polygons | Output |
 |:---|:---|:---|:---|:---|:---|
-| `sample_sobol(algorithm = "acceptance")` | Compact polygons | Yes, `rank` has gaps | Yes | Yes, with a shared `master_bbox` and `seed` | Sobol points |
-| `sample_sobol(algorithm = "warp")` | Any, including sparse or narrow polygons | No | Yes | No | Redistributed Sobol points, warped into the polygon |
-| `sample_sobol(algorithm = "routing")` | Any, including sparse or narrow polygons | No | Yes | No | Redistributed Sobol points ordered along the polygon’s area |
+| `sample_sobol(algorithm = "acceptance")` | Compact polygons | Yes, `rank` has gaps | Yes | Yes, with a shared `master_bbox` and `seed` | Points from a permuted (2D) Sobol sequence |
+| `sample_sobol(algorithm = "warp")` | Any, including sparse or narrow polygons | No | Yes | No | Redistributed points, warped into the polygon |
+| `sample_sobol(algorithm = "routing")` | Any, including sparse or narrow polygons | No | Yes | No | Redistributed points ordered along the polygon’s area |
+| `sample_grts(algorithm = "acceptance")` | Compact polygons | Yes, `rank` has gaps | Yes | Yes, with a shared `master_bbox` and `seed` | Points from a permuted base 4 van der Corput sequence |
+| `sample_grts(algorithm = "warp")` | Any, including sparse or narrow polygons | No | Yes | No | Redistributed points, warped into the polygon |
+| `sample_grts(algorithm = "routing")` | Any, including sparse or narrow polygons | No | Yes | No | Redistributed points ordered along the polygon’s area |
 | `sample_hex()` | Polygons, discretised to H3 cells at a chosen resolution | No | Yes | Yes, for a given `seed` and `resolution` | H3 cells with inclusion probabilities |
+
+In addition, the package also includes `sample_srs()` to sample from
+continuous domains using an i.i.d. stream of points. It is the analogue
+of simple random sampling and useful as a benchmark to which the other
+algorithms can be compared.
 
 In short:
 
@@ -168,30 +176,58 @@ Drawing a sample using one of the Sobol sequence-based sampling
 algorithms, then proceeds as follows:
 
 ``` r
-bas_sample <- sample_sobol(
+acc_sobol <- sample_sobol(
   wkb = ashe_wkb, n = 20, seed = 456, algorithm = "acceptance"
 )
-bas_sample_sf <- sf::st_as_sf(bas_sample, coords = c("lon", "lat"), crs = 4267)
-routed_sample <- sample_sobol(
+acc_sobol_sf <- sf::st_as_sf(acc_sobol, coords = c("lon", "lat"), crs = 4267)
+routed_sobol <- sample_sobol(
   wkb = ashe_wkb, n = 20, seed = 456, algorithm = "routing"
 )
-warped_sample <- sample_sobol(
+warped_sobol <- sample_sobol(
   wkb = ashe_wkb, n = 20, seed = 456, algorithm = "warp"
 )
-routed_sample_sf <- sf::st_as_sf(
-  routed_sample, coords = c("lon", "lat"), crs = 4267
+routed_sobol_sf <- sf::st_as_sf(
+  routed_sobol, coords = c("lon", "lat"), crs = 4267
 )
-warped_sample_sf <- sf::st_as_sf(
-  warped_sample, coords = c("lon", "lat"), crs = 4267
+warped_sobol_sf <- sf::st_as_sf(
+  warped_sobol, coords = c("lon", "lat"), crs = 4267
 )
-bbox_sample <- sample_sobol(
+bbox_sobol <- sample_sobol(
   wkb = ashe_bbox_wkb,
-  n = max(bas_sample$rank) + 1,
+  n = max(acc_sobol$rank) + 1,
   seed = 456,
   algorithm = "acceptance"
 )
-bbox_sample_sf <- sf::st_as_sf(
-  bbox_sample, coords = c("lon", "lat"), crs = 4267
+bbox_sobol_sf <- sf::st_as_sf(
+  bbox_sobol, coords = c("lon", "lat"), crs = 4267
+)
+```
+
+``` r
+acc_grts <- sample_grts(
+  wkb = ashe_wkb, n = 20, seed = 456, algorithm = "acceptance"
+)
+acc_grts_sf <- sf::st_as_sf(acc_grts, coords = c("lon", "lat"), crs = 4267)
+routed_grts <- sample_grts(
+  wkb = ashe_wkb, n = 20, seed = 456, algorithm = "routing"
+)
+warped_grts <- sample_grts(
+  wkb = ashe_wkb, n = 20, seed = 456, algorithm = "warp"
+)
+routed_grts_sf <- sf::st_as_sf(
+  routed_grts, coords = c("lon", "lat"), crs = 4267
+)
+warped_grts_sf <- sf::st_as_sf(
+  warped_grts, coords = c("lon", "lat"), crs = 4267
+)
+bbox_grts <- sample_grts(
+  wkb = ashe_bbox_wkb,
+  n = max(acc_grts$rank) + 1,
+  seed = 456,
+  algorithm = "acceptance"
+)
+bbox_grts_sf <- sf::st_as_sf(
+  bbox_grts, coords = c("lon", "lat"), crs = 4267
 )
 ```
 
@@ -202,40 +238,43 @@ points are drawn in the bounding box and only those inside the polygon
 are accepted (dark green points are accepted, dark red points are
 rejected).
 
-<img src="man/figures/readme-plot-bas-1.png" alt="" width="100%" />
+<img src="man/figures/readme-plot-sobol-grts-acc-1.png" alt="" width="100%" />
 
 Alternatively, instead of rejecting points, we can apply exact
-area-warping or -routing on the Owen scrambled Sobol-sequence to
-redistribute the points directly inside Ashe county. The `rank` now has
-no gaps because the algorithms map the sequence directly inside the
-geometry’s exact area. The redistribution of the points is much less
-severe in case of the “warp” algorithm as can be seen by the lines in
-the plot which connect the original position of the points when drawn
-from the bounding box geometry with the position after applying either
-exact-area warping or exact-area routing. Routing treats the sequence as
-a 1-D ordering along the polygon’s area, so neighbouring ranks can end
-up far apart; warp stretches the 2-D point pattern to fit the polygon,
-so it keeps the 2-D spacing much better.
+area-warping or -routing on the point sequences to redistribute the
+points directly inside Ashe county. The `rank` now has no gaps because
+the algorithms map the sequence directly inside the geometry’s exact
+area. The redistribution of the points is much less severe in case of
+the “warp” algorithm as can be seen by the lines in the plot which
+connect the original position of the points when drawn from the bounding
+box geometry with the position after applying either exact-area warping
+or exact-area routing.
 
-<img src="man/figures/readme-plot-warp-rout-1.png" alt="" width="100%" /><img src="man/figures/readme-plot-warp-rout-2.png" alt="" width="100%" />
+<img src="man/figures/readme-plot-sobol-grts-warped-1.png" alt="" width="100%" />
 
-All Sobol-sequence algorithm variants result in the same sample in case
-we use the bounding box geometry as input:
+Routing treats the sequence as a 1-D ordering along the polygon’s area,
+so neighbouring ranks can end up far apart; warp stretches the 2-D point
+pattern to fit the polygon, so it keeps the 2-D spacing much better.
+
+<img src="man/figures/readme-plot-sobol-grts-routed-1.png" alt="" width="100%" />
+
+All algorithm variants result in the same sample in case we use the
+bounding box geometry as input (here illustrated for `sample_sobol()`):
 
 ``` r
-bbox_sample_acceptance <- sample_sobol(
+bbox_sobol_acceptance <- sample_sobol(
   wkb = ashe_bbox_wkb,
   n = 20,
   seed = 456,
   algorithm = "acceptance"
 )
-bbox_sample_warp <- sample_sobol(
+bbox_sobol_warp <- sample_sobol(
   wkb = ashe_bbox_wkb,
   n = 20,
   seed = 456,
   algorithm = "warp"
 )
-bbox_sample_routing <- sample_sobol(
+bbox_sobol_routing <- sample_sobol(
   wkb = ashe_bbox_wkb,
   n = 20,
   seed = 456,
@@ -243,14 +282,14 @@ bbox_sample_routing <- sample_sobol(
 )
 
 all.equal(
-  bbox_sample_acceptance,
-  bbox_sample_warp,
+  bbox_sobol_acceptance,
+  bbox_sobol_warp,
   check.attributes = FALSE
 )
 #> [1] TRUE
 all.equal(
-  bbox_sample_acceptance,
-  bbox_sample_routing,
+  bbox_sobol_acceptance,
+  bbox_sobol_routing,
   check.attributes = FALSE
 )
 #> [1] TRUE
@@ -268,7 +307,7 @@ warped_10 <- sample_sobol(
 )
 all.equal(
   warped_10[, c("lon", "lat")],
-  warped_sample[1:10, c("lon", "lat")]
+  warped_sobol[1:10, c("lon", "lat")]
 )
 #> [1] TRUE
 ```
