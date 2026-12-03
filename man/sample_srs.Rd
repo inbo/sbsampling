@@ -88,7 +88,7 @@ simple random sample of the same finite set of cells instead.
 
 \section{Random number stream}{
 
-The stream is a counter-based SplitMix64 generator keyed by \code{seed} with
+The stream is a counter-based \code{SplitMix64} generator keyed by \code{seed} with
 domain separation from the Sobol and GRTS streams, so replicate \code{k} of the
 balanced samplers and of this one are independent.
 }

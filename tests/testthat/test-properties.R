@@ -317,3 +317,39 @@ test_that("area sums are consistent and independent of area_correction", {
                tolerance = 1e-9)
   expect_equal(attr(full_ac, "n_cells"), attr(full, "n_cells"))
 })
+
+# ---------------------------------------------------------------------------
+# 5. Energy measures
+# ---------------------------------------------------------------------------
+
+test_that("energy is zero when the sample is the reference", {
+  lon <- c(0, 10, 20, 5)
+  lat <- c(0, 40, -30, 80)
+  ref <- energy_reference_points(lon, lat)
+  expect_equal(energy_balance(data.frame(lon = lon, lat = lat), ref), 0,
+               tolerance = 1e-9)
+})
+
+test_that("energy scales linearly with radius", {
+  ref <- energy_reference_points(c(0, 10, 20), c(0, 10, 20))
+  smp <- data.frame(lon = c(3, 4), lat = c(1, 2))
+  expect_equal(energy_balance(smp, ref, radius = 2),
+               2 * energy_balance(smp, ref, radius = 1))
+})
+
+test_that("weights equal duplicated reference points", {
+  lon <- c(0, 10)
+  lat <- c(0, 10)
+  smp <- data.frame(lon = c(1, 3), lat = c(2, 4))
+  w <- energy_reference_points(lon, lat, weights = c(3, 1))
+  d <- energy_reference_points(c(0, 0, 0, 10), c(0, 0, 0, 10))
+  expect_equal(energy_balance(smp, w), energy_balance(smp, d))
+})
+
+test_that("a balanced sample beats a clustered one on the same domain", {
+  wkb <- sf::st_as_binary(sf::st_as_sfc("POLYGON((0 0,4 0,4 4,0 4,0 0))"))[[1]]
+  ref <- energy_reference(wkb, m = 2^12)
+  bal <- sample_sobol(wkb, 64, seed = 1, algorithm = "routing")
+  clu <- data.frame(lon = runif(64, 0, 1), lat = runif(64, 0, 1))
+  expect_lt(energy_balance(bal, ref), energy_balance(clu, ref))
+})

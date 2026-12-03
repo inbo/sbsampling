@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 use extendr_api::prelude::*;
 
+mod energy;
 mod grts;
 mod rng;
 mod sample_hex;
@@ -13,6 +14,7 @@ mod srs;
 
 extendr_module! {
     mod sbsampling;
+    use energy;
     use grts;
     use sample_hex;
     use sobol;

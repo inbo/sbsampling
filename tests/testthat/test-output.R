@@ -101,3 +101,15 @@ test_that("get_coverage_hex returns raw bytes, 8 per cell", {
   expect_type(cov, "raw")
   expect_equal(length(cov) %% 8, 0)
 })
+
+# ---------------------------------------------------------------------------
+# 5. Energy measures
+# ---------------------------------------------------------------------------
+
+test_that("energy_balance() returns one finite non-negative number", {
+  ref <- energy_reference_points(c(0, 10, 20, 30), c(0, 10, -10, 5))
+  e <- energy_balance(data.frame(lon = 5, lat = 5), ref)
+  expect_length(e, 1)
+  expect_true(is.finite(e) && e >= 0)
+  expect_output(print(ref), "sb_reference.*4 points.*equal weights")
+})

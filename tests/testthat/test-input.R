@@ -1,4 +1,4 @@
-# test-input.R
+# test-input_edge_cases.R
 # Errors and warnings. Checks that run before the algorithm dispatch are done
 # once (default algorithm); R wrapper checks run once per sampler; checks tied
 # to one branch (cost guards) say so.
@@ -128,4 +128,34 @@ test_that("get_coverage_hex validates its arguments", {
   for (m in c("centroid", "intersect", "boundary", "covers")) {
     expect_no_error(get_coverage_hex(wkb, containment = m))
   }
+})
+
+# ---------------------------------------------------------------------------
+# 5. Energy measures
+# ---------------------------------------------------------------------------
+
+
+test_that("energy_balance() rejects bad input", {
+  ref <- energy_reference_points(c(0, 10, 20), c(0, 10, 20))
+  smp <- data.frame(lon = c(1, 2), lat = c(1, 2))
+
+  expect_error(energy_balance(smp, list()), "energy_reference")
+  expect_error(energy_balance(smp[, "lon", drop = FALSE], ref), "lon.*lat")
+  expect_error(energy_balance(smp, ref, radius = -1), "radius")
+
+  bad <- ref
+  bad$ref_term <- NA_real_
+  expect_error(energy_balance(smp, bad), "malformed")
+  bad <- ref
+  bad$lat <- bad$lat[-1]
+  expect_error(energy_balance(smp, bad), "malformed")
+
+  # A corrupt ref_term must not be silently clamped to 0.
+  bad <- ref
+  bad$ref_term <- ref$ref_term + 1
+  expect_error(energy_balance(smp, bad), "negative")
+
+  expect_error(energy_balance(structure(smp, class = c("sf", "data.frame")),
+                              ref), "sf")
+  expect_error(energy_reference_points(1:3, 1:2), "length")
 })

@@ -1,5 +1,8 @@
 # sbsampling 0.1.0
 
+* Added `energy_balance()`, `energy_reference()` and `energy_reference_points()`
+  to measure spatial balance for discrete or continuous spatial domains using
+  the energy balance measure.
 * Added `sample_srs()` for simple random sampling from continuous spatial
   domains (useful as a benchmark).
 * Added `sample_grts()` and `sample_sobol()` for spatially balanced sampling

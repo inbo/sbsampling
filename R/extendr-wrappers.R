@@ -5,6 +5,16 @@
 #' @useDynLib sbsampling, .registration = TRUE
 NULL
 
+#' Reference-only term of the energy statistic (unit-sphere chord distance).
+#' @noRd
+energy_ref_term <- function(lon, lat, weights_) .Call(wrap__energy_ref_term, lon, lat, weights_)
+
+#' Energy statistic of a sample against a reference (unit-sphere chord
+#' distance). `ref_term` is the value of `energy_ref_term()` for the same
+#' reference and weights.
+#' @noRd
+energy_stat <- function(x_lon, x_lat, y_lon, y_lat, weights_, ref_term) .Call(wrap__energy_stat, x_lon, x_lat, y_lon, y_lat, weights_, ref_term)
+
 #' GRTS-type spatially balanced sample of a polygon (internal C-ABI function).
 #'
 #' Same contract as `sample_sobol_from_wkb`, with the scrambled Sobol sequence

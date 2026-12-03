@@ -96,8 +96,8 @@ The accepted points and their \code{rank} are exactly those of a scan of every
 index, so samples remain consistent across polygons sharing a \code{master_bbox}.
 A 10 m x 10 m polygon in a master bounding box the size of Flanders needs a
 few dozen evaluations instead of billions.
-\code{indices_scanned} reports the length of the virtual scan (last \code{rank} + 1) and
-\code{acceptance_rate} the corresponding \code{n / indices_scanned}.
+\code{indices_scanned} reports the length of the virtual scan (last \code{rank} + 1)
+and \code{acceptance_rate} the corresponding \code{n / indices_scanned}.
 \code{\link[=sample_sobol]{sample_sobol()}} has no such structure and scans every index.
 }
 
@@ -106,27 +106,6 @@ few dozen evaluations instead of billions.
 Calling with the same \code{seed} and a larger \code{n} on the \strong{same polygon}
 returns a sample whose first rows equal the smaller sample.
 Consecutive subsets of the sequence are spatially balanced.
-}
-
-\section{Master bounding box}{
-
-Points are only drawn from the part of the polygon that lies inside
-\code{master_bbox}.
-If the polygon extends beyond the box, that part is never
-sampled and a warning is issued.
-The \code{n} requested points are still returned, spread over the area inside the
-box.
-They are not an equal-probability sample of the whole polygon.
-
-If the polygon only touches the box without overlapping it, the call fails
-(\code{"routing"}) or can scan a very long stretch of the sequence before
-failing (\code{"acceptance sampling"}).
-
-With the same \code{master_bbox}, \code{seed} and \code{algorithm}, the sequence domain is
-identical for different polygons.
-Spatial consistency across polygons holds for \code{"acceptance sampling"}, but
-not for \code{"routing"} or \code{"warp"}, which depends on the exact area of each
-polygon.
 }
 
 \section{Area-equal sampling}{
