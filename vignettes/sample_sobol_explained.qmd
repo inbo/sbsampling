@@ -850,8 +850,135 @@ strip_bench <- do.call(rbind, lapply(ws, function(w) {
 knitr::kable(strip_bench, digits = 4)
 ```
 
+```{r}
+#| label: response-surface
 
+## Smooth Gaussian response surface on [0, 1]^2
+mu_x <- 0.4
+mu_y <- 0.5
+sigma <- 0.2
+f_gauss <- function(x, y) {
+  exp(-((x - mu_x)^2 + (y - mu_y)^2) / (2 * sigma^2))
+}
+strip <- make_strip_wkb(w = 0.3)
+ns <- 2^(3:14)
+n_max <- max(ns)
+reps <- 256
 
+## true mean
+ref <- sample_sobol(strip, n = 2^20, seed = 125, algorithm = "acceptance") 
+truth <- mean(f_gauss(ref$lon, ref$lat))
+```
+
+```{r}
+#| label: efficiency
+#| eval: FALSE
+
+## Sampler variants
+variants <- list(
+  `srs / routing` =
+    function(seed) sample_srs(strip, n_max, seed, algorithm = "routing"),
+  `sobol / acceptance` =
+    function(seed) sample_sobol(strip, n_max, seed, algorithm = "acceptance"),
+  `sobol / warp` =
+    function(seed) sample_sobol(strip, n_max, seed, algorithm = "warp"),
+  `sobol / routing` =
+    function(seed) sample_sobol(strip, n_max, seed, algorithm = "routing"),
+  `grts / acceptance` =
+    function(seed) sample_grts(strip, n_max, seed, algorithm = "acceptance"),
+  `grts / warp` =
+    function(seed) sample_grts(strip, n_max, seed, algorithm = "warp"),
+  `grts / routing` =
+    function(seed) sample_grts(strip, n_max, seed, algorithm = "routing")
+)
+
+## Run replicates
+run_variant <- function(name) {
+  err_mat <- vapply(seq_len(reps), function(r) {
+    smp <- variants[[name]](r)
+    est <- (cumsum(f_gauss(smp$lon, smp$lat)) / seq_len(n_max))[ns]
+    est - truth
+  }, numeric(length(ns)))
+
+  data.frame(
+    n = ns,
+    variant = name,
+    family = sub(" /.*", "", name),
+    algo = sub(".* / ", "", name),
+    rmse = sqrt(rowMeans(err_mat^2))
+  )
+}
+
+results <- do.call(rbind, lapply(names(variants), run_variant))
+srs <- subset(results, variant == "srs / routing", c(n, rmse))
+names(srs)[2] <- "rmse_srs"
+results <- merge(results, srs)
+results$efficiency <- results$rmse_srs / results$rmse
+
+dir.create("inst/extdata", recursive = TRUE, showWarnings = FALSE)
+saveRDS(results, "inst/extdata/rmse_results.rds")
+```
+
+Relative efficiency increases steadily with sample size $n$ because spatially balanced designs converge faster than Simple Random Sampling (SRS).
+While the root mean squared error of SRS decays at $O(n^{-1/2})$, enforcing spatial balance reduces random clustering and cancels local variation across sub-regions, yielding faster convergence rates of $O(n^{-\alpha})$ with $\alpha > 1/2$ (approaching $\alpha \approx 1$ on smooth surfaces such as the Gaussian).
+
+Taking the ratio of the two error rates gives
+
+$$
+\text{Efficiency}(n) = \frac{\text{RMSE}_{\text{SRS}}(n)}{\text{RMSE}(n)} \propto \frac{n^{-1/2}}{n^{-\alpha}} = n^{\alpha - 1/2},
+$$
+
+which grows as a power law in $n$ and appears as a positive linear trend on a log–log scale.
+Variants that best preserve the two-dimensional stratification of the underlying low-discrepancy sequence (such as `warp` combined with `sobol`) achieve the largest exponent $\alpha$ and therefore the steepest efficiency gains as $n$ increases.
+
+```{r}
+#| label: fig-efficiency
+#| fig-cap: "Gaussian response surface on a strip in the unit square and
+#|  relative efficiency of each sampler variant compared to SRS."
+#| fig-subcap:
+#|   - "Test response surface"
+#|   - "Relative efficiency vs. sample size"
+#| layout: "[[1, 1.5]]"
+#| fig-width: 4.5
+#| fig-height: 3.4
+#| out-width: "100%"
+
+## Left panel: response surface
+ref$z <- f_gauss(ref$lon, ref$lat)
+p_surf <- ggplot(ref, aes(lon, lat)) +
+  stat_summary_hex(aes(z = z), fun = mean) +
+  scale_fill_viridis_c(limits = c(0, 1)) +
+  coord_fixed(expand = FALSE) +
+  labs(title = "Test surface", fill = "f(lon, lat)") +
+  theme_minimal()
+
+## Right panel: efficiency vs sample size
+rds_path <- system.file("extdata", "rmse_results.rds", package = "sbsampling")
+if (rds_path == "") {
+  rds_path <- "../inst/extdata/rmse_results.rds"
+}
+results <- readRDS(rds_path)
+results <- subset(results, family != "srs")
+p_eff <- ggplot(
+  results,
+  aes(x = n, y = efficiency, group = variant, colour = family, linetype = algo)
+) +
+  geom_line(alpha = 0.35, linewidth = 0.9) +
+  geom_hline(yintercept = 1, colour = "grey50") +
+  scale_x_log10(breaks = 2^c(4, 8, 12), labels = expression(2^4, 2^8, 2^12)) +
+  scale_y_log10() +
+  labs(
+    title    = "Relative efficiency",
+    x        = "Sample size n",
+    y        = expression(RMSE[SRS] / RMSE),
+    colour   = "Family",
+    linetype = "Algorithm"
+  ) +
+  theme_minimal()
+
+p_surf
+p_eff
+```
 
 ## References
 
