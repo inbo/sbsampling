@@ -728,16 +728,6 @@ The example is based on a square polygon (a compact domain) and illustrates that
 #|  algorithm but spatial balance stays the same and indicates a spatially
 #|  balanced and well-spread sample (n = 32; normalised Energy distance close
 #|  to 0)."
-
-energy_dist <- function(pts, ref) {
-  n <- nrow(pts)
-  m <- nrow(ref)
-  d_xr <- mean(as.matrix(dist(rbind(pts, ref)))[seq_len(n), -seq_len(n)])
-  d_xx <- sum(dist(pts)) * 2 / n^2
-  d_rr <- sum(dist(ref)) * 2 / m^2
-  2 * d_xr - d_xx - d_rr
-}
-
 make_square_wkb <- function(x0, y0, side) {
   poly <- st_polygon(list(matrix(
     c(x0, y0, x0 + side, y0, x0 + side, y0 + side, x0, y0 + side, x0, y0),
@@ -747,7 +737,7 @@ make_square_wkb <- function(x0, y0, side) {
 }
 
 master <- c(0, 0, 1, 1)
-ref_unit <- matrix(runif(4000), ncol = 2)
+ref_unit <- energy_reference(make_square_wkb(0, 0, 1))
 
 # Shrinking square (area divided by 4 each step): scan cost explodes,
 # ED stays flat
@@ -763,12 +753,16 @@ sq_bench <- do.call(rbind, lapply(0:7, function(k) {
     ),
     iterations = 1
   )
-  pts <- cbind((s_acc$lon - x0) / side, (s_acc$lat - y0) / side)
+  # rescale points so reference can be reused
+  pts <- data.frame(
+    lon = (s_acc$lon - x0) / side,
+    lat = (s_acc$lat - y0) / side
+  )
   data.frame(
     step = k,
     fill_ratio = side^2,
     indices_scanned = attr(s_acc, "indices_scanned"),
-    norm_energy_dist = energy_dist(pts, ref_unit),
+    norm_energy_dist = energy_balance(pts, ref_unit),
     time = time$median
   )
 }))
@@ -823,11 +817,7 @@ ref_samples <- setNames(
 
 strip_bench <- do.call(rbind, lapply(ws, function(w) {
   wkb_strip <- make_strip_wkb(w)
-  ref_pts <- as.matrix(
-    sample_sobol(
-      wkb_strip, n = 4000, seed = 2154, algorithm = "warp"
-    )[c("lon", "lat")]
-  )
+  ref_pts <- energy_reference(wkb_strip)
 
   do.call(rbind, lapply(algorithms, function(alg) {
     time <- bench::mark(
@@ -848,7 +838,9 @@ strip_bench <- do.call(rbind, lapply(ws, function(w) {
       fill_ratio = 2 * w - w^2,
       algorithm = alg,
       indices_scanned = attr(s, "indices_scanned"),
-      energy_dist = energy_dist(cbind(s$lon, s$lat), ref_pts),
+      energy_dist = energy_balance(
+        data.frame(lon = s$lon, lat = s$lat), ref_pts
+      ),
       shared_with_largest_w = n_shared,
       time = time$median
     )
@@ -857,6 +849,8 @@ strip_bench <- do.call(rbind, lapply(ws, function(w) {
 
 knitr::kable(strip_bench, digits = 4)
 ```
+
+
 
 
 ## References
