@@ -16,11 +16,13 @@ LK
 Modeling
 Nr
 Prentius
+Raphson
 Rosenblatt
 Rosén
 SRS
 Sobol
 Sobol's
+SplitMix
 Tesselation
 Theobald
 Uber
@@ -32,6 +34,7 @@ authalic
 brightgreen
 darkgreen
 darkred
+densification
 densified
 discretisation
 discretised
@@ -40,6 +43,7 @@ discretizes
 ed
 emph
 extendr
+halvings
 inheritSection
 lat
 mathbb
@@ -48,5 +52,7 @@ quadtree
 rarr
 scramblings
 sobol
+speedup
 th
+ujag
 unprojected
