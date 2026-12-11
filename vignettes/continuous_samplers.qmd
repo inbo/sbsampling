@@ -5,6 +5,7 @@ format:
     toc: true
     toc-depth: 3
     number-sections: true
+    embed-resources: true
 vignette: >
   %\VignetteIndexEntry{Sampling from a continuous spatial domain: sequences and algorithms}
   %\VignetteEngine{quarto::html}
