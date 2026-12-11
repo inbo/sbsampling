@@ -18,6 +18,8 @@
 ^organisation.yml$
 ^pkgdown$
 ^sbsampling\.Rproj$
+^sbsampling_logo.png$
+^sbsampling_logo.svg$
 ^src/Makevars$
 ^src/Makevars\.win$
 ^src/\.cargo$
