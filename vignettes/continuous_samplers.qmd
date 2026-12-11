@@ -699,15 +699,18 @@ net_panel <- function(pts, k1, k2, title) {
     geom_rect(
       data = cells,
       aes(
-        xmin = i / nu, xmax = (i + 1) / nu,
-        ymin = j / nv, ymax = (j + 1) / nv, fill = ok
+        xmin = .data$i / nu,
+        xmax = (.data$i + 1) / nu,
+        ymin = .data$j / nv,
+        ymax = (.data$j + 1) / nv,
+        fill = .data$ok
       ),
       colour = "grey70", linewidth = 0.3
     ) +
     scale_fill_manual(
       values = c(`TRUE` = "grey95", `FALSE` = "#f4a582"), guide = "none"
     ) +
-    geom_point(data = pts, aes(u, v), size = 1.4) +
+    geom_point(data = pts, aes(.data$u, .data$v), size = 1.4) +
     coord_fixed(expand = FALSE) +
     labs(title = title) +
     theme_void() +
