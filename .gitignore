@@ -40,3 +40,6 @@ src/Makevars
 src/Makevars.win
 src/rust/vendor
 tests/testthat/_problems
+vignettes/*_files/
+vignettes/*_cache/
+vignettes/*.html

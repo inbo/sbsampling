@@ -25,4 +25,6 @@
 ^src/rust/vendor$
 ^vignettes/*_files$
 ^vignettes/\.quarto$
+^vignettes/.*_files$
+^vignettes/.*_cache$
 ^dev\.R$
