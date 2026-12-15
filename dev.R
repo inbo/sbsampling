@@ -3,11 +3,11 @@
 system2("cargo", args = c("fmt", "--manifest-path", "src/rust/Cargo.toml"))
 
 # Run clippy (linter)
-rextendr::cargo("clippy") # nolint
+rextendr::cargo("clippy")
 
 # Run Rust unit tests with the GNU toolchain
 
-# rextendr::cargo("test") # nolint
+# rextendr::cargo("test")
 
 pkgbuild::with_build_tools({
   withr::with_envvar(c("CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER" = "gcc"), {
@@ -22,10 +22,10 @@ pkgbuild::with_build_tools({
 # 1. R PACKAGE DEVELOPMENT
 # ==========================================
 # Clean up old build artifacts (crucial after a linker error)
-rextendr::clean() # nolint
+rextendr::clean()
 
 # for offline
-rextendr::vendor_crates() # nolint
+rextendr::vendor_crates()
 
 # Regenerate the extendr wrappers and documentation
 devtools::document()
