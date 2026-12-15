@@ -1,19 +1,18 @@
 on:
   push:
     branches-ignore:
-      - main
-      - master
       - ghpages
 
 name: "check package with checklist"
 
 jobs:
   check-package:
-    runs-on: ubuntu-latest
-    name: "check package"
+    runs-on: ubuntu-24.04
+    name: check-package
     env:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      RSPM: "https://packagemanager.rstudio.com/cran/__linux__/noble/latest"
     permissions:
       contents: read
     steps:
@@ -22,13 +21,23 @@ jobs:
         with:
           toolchain: stable
           targets: x86_64-pc-windows-gnu
-
       - name: Cache Rust workspace
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 #v2.9.2
         with:
           workspaces: "src/rust"
-
-      - uses: inbo/actions/check_pkg@main
+      - name: "Check package with checklist"
+        uses: inbo/actions/check_pkg@main
         with:
           cmd: |
             sudo apt-get install -y libudunits2-dev libgdal-dev libgeos-dev libproj-dev
+          inbo-branch: devel
+  deploy-pages:
+    name: deploy-gh-pages
+    runs-on: ubuntu-24.04
+    needs: check-package
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - name: "Tag and deploy gh-pages"
+        uses: inbo/actions/check_deploy@main

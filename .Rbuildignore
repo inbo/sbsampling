@@ -5,14 +5,17 @@
 ^README\.Rmd$
 ^\.Rproj\.user$
 ^\.claude$
+^\.git$
 ^\.github$
 ^\.httr-oauth$
+^\.posit$
 ^\.positai$
 ^\.zenodo\.json$
 ^_pkgdown.yml$
 ^checklist.yml$
 ^codecov\.yml$
 ^data-raw$
+^dev\.R$
 ^docs$
 ^man-roxygen$
 ^organisation.yml$
@@ -26,7 +29,6 @@
 ^src/rust/target$
 ^src/rust/vendor$
 ^vignettes/*_files$
-^vignettes/\.quarto$
-^vignettes/.*_files$
 ^vignettes/.*_cache$
-^dev\.R$
+^vignettes/.*_files$
+^vignettes/\.quarto$

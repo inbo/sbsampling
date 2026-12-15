@@ -27,6 +27,7 @@
 .Rproj.user
 .Ruserdata
 .httr-oauth
+.posit/assistant/plans
 .positai
 .quarto
 docs
@@ -34,12 +35,12 @@ inst/doc
 libs
 output
 renv/library
-sbsampling_logo.svg
 sbsampling_logo.png
+sbsampling_logo.svg
 src/Makevars
 src/Makevars.win
 src/rust/vendor
 tests/testthat/_problems
-vignettes/*_files/
-vignettes/*_cache/
 vignettes/*.html
+vignettes/*_cache/
+vignettes/*_files/
