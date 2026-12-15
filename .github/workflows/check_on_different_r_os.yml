@@ -60,11 +60,6 @@ jobs:
             local::.
           needs: check
 
-      - name: windows dependencies
-        if: runner.os == 'windows'
-        run: |
-          Rscript --no-save --no-restore -e 'remotes::install_local()'
-
       - uses: r-lib/actions/check-r-package@196dc04f2cf1bc6b642b368cb754a7b98eb9eec6
         with:
           error-on: '"error"'
