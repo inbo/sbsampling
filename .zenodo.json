@@ -24,7 +24,7 @@
       "orcid": "0000-0001-8595-8426"
     }
   ],
-  "description": "<p>Implements spatially balanced sampling algorithms on the sphere using sequence-based randomization. It offers two distinct methodologies: exact-area continuous sampling from vector geodata utilizing Owen-scrambled Sobol sequences, and discrete spatial sampling via the H3 global grid system. Both approaches operate natively on unprojected geographic coordinates, eliminating the need for map projections while ensuring spatially well-distributed survey points.<\/p>",
+  "description": "<p>Implements spatially balanced sampling algorithms on the sphere using sequence-based randomization. It offers exact-area continuous sampling from vector geodata and discrete spatial sampling via the H3 global grid system. Both approaches operate natively on unprojected geographic coordinates, eliminating the need for map projections while ensuring spatially well-distributed survey points.<\/p>",
   "keywords": [
     "H3",
     "GRTS",
