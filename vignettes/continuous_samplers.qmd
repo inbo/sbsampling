@@ -15,6 +15,9 @@ knitr:
     collapse: true
     comment: '#>'
     echo: false
+editor:
+  markdown:
+    wrap: sentence
 ---
 
 ```{r}
@@ -31,13 +34,13 @@ library(sf)
 Drawing a spatially balanced sample from a continuous spatial domain (a polygon on the globe) involves two largely independent choices, and `sbsampling` keeps them apart:
 
 1. **A point sequence.**
-A sequence turns an integer index $i = 0, 1, 2, \dots$ into a point $(u_i, v_i)$ in the unit square $[0, 1)^2$.
+A sequence maps a non-negative integer index $i = 0, 1, 2, \dots$ to a point $(u_i, v_i)$ in the unit square $[0, 1)^2$.
 The sequence determines *how evenly spread* the first $n$ points—or any run of consecutive points—are.
 The package provides three: independent uniform random points (`sample_srs()`, the unbalanced baseline), a scrambled base-4 van der Corput sequence (`sample_grts()`), and an Owen-scrambled Sobol sequence (`sample_sobol()`).
 
 2. **An algorithm** that fits the sequence to the polygon.
 The sequence lives on a rectangle, whereas the study polygon usually fills only part of it.
-`"acceptance sampling"` keeps the points that fall inside the polygon, while `"warp"` and `"routing"` push every point inside by following the exact area of the polygon.
+`"acceptance sampling"` keeps the points that fall inside the polygon, while `"warp"` and `"routing"` move every point inside by following the exact area of the polygon.
 The algorithm determines the computation time, how well spatial balance holds up near the polygon boundary, and whether overlapping polygons can share a master sample.
 
 Every continuous sampler is a combination of a sequence and an algorithm:
@@ -50,16 +53,19 @@ Every continuous sampler is a combination of a sequence and an algorithm:
 
 : The continuous samplers of `sbsampling`: three sequences times three algorithms. {#tbl-grid}
 
-@fig-gallery shows what the choice of sequence does on a real polygon: the same county, the same seed, the same algorithm, 32 points.
-The simple random sample (SRS, left) shows the clusters and empty spaces typical of independent random draws.
-The two balanced sequences spread points much more evenly across the polygon.
-They look similar at a glance, yet they do not guarantee the same balance, and the rest of this vignette explains why.
+@fig-gallery illustrates what the choice of sequence does on a real polygon: the same county, the same seed, the same algorithm, 32 points.
+The simple random sample (SRS, left) shows the clusters and empty spaces expected from independent draws.
+The two balanced sequences spread points more evenly across the polygon.
+They look alike at first glance, yet they do not guarantee the same type of balance, and the rest of this vignette explains the difference.
 
 ```{r}
 #| label: fig-gallery
 #| fig-cap: "Samples of size 32 from Ashe County (North Carolina) with
 #|  the same seed and `\"acceptance sampling\"`: independent random points
 #|  (SRS), a GRTS sequence, and a Sobol sequence."
+#| fig-alt: "Three side-by-side maps of Ashe County showing 32 sampled points
+#|  each: SRS shows visible clusters and empty areas, while GRTS and Sobol both
+#|  cover the county evenly."
 #| fig-width: 10
 #| fig-height: 3.6
 #| out-width: "100%"
@@ -96,10 +102,22 @@ This vignette explains *why* the combinations behave as they do:
 - @sec-origins recalls the two methods that inspired the package: GRTS and BAS.
 - @sec-sequences builds all three sequences from a single three-step recipe.
 - @sec-balance defines what "spatially balanced" means for a sequence and measures it.
-- @sec-engine describes the shared geometric engine: equal-area coordinates on the globe, the sequence bounding box, and the exact-area quadtree.
-- @sec-algorithms explains acceptance sampling (including the GRTS index plan), warp, and routing, and measures how much warp and routing displace points.
-- @sec-awkward and @sec-efficiency measure the cost of narrow shapes and the gain in precision over simple random sampling.
-- @sec-choosing summarizes everything into two practical decisions.
+- @sec-engine describes the shared geometric engine: equal-area coordinates on the ellipsoid, the sequence bounding box, and the exact-area quadtree.
+- @sec-algorithms explains acceptance sampling (including the GRTS index plan), warp, and routing, measures how far warp and routing move points, and shows how to draw replacement sites.
+- @sec-awkward and @sec-efficiency compare cost, spatial balance, convergence rates across multiple response surfaces, and variance estimation.
+- @sec-choosing condenses these findings into two practical decisions.
+
+::: {.callout-note}
+### Notation used throughout this vignette
+
+- $i \in \{0, 1, 2, \dots\}$: zero-based index into a point sequence.
+- $(u_i, v_i) \in [0, 1)^2$: horizontal and vertical coordinates of sequence element $i$ in the unit square.
+- $n$: target sample size returned to the user.
+- `rank`: column in the returned `data.frame` recording the sequence index $i$ of each accepted or routed point (`0, 1, ..., n - 1` for `"warp"` and `"routing"`; the accepted indices $i$ for `"acceptance sampling"`).
+- `bbox`: tight longitude/latitude bounding box `c(xmin, ymin, xmax, ymax)` of the input polygon.
+- `master_bbox`: optional user-supplied outer bounding box defining a shared coordinate frame across multiple polygons (defaults to `bbox`).
+- `fill ratio`: share of the sequence bounding box's surface area (on the equal-area ellipsoid) covered by the polygon, $\text{Area}(\text{polygon} \cap \text{box}) / \text{Area}(\text{box}) \in (0, 1]$.
+:::
 
 ## Where balanced sampling comes from: GRTS and BAS {#sec-origins}
 
@@ -208,30 +226,23 @@ index_to_matrix <- function(index) {
   out[cbind(side - v_grid, u_grid + 1)] <- index
   out
 }
-
-l2 <- construct_index()
-l2reverse <- construct_index(reverse = TRUE)
-
-l3 <- construct_index(levels = 3)
-l3reverse <- construct_index(reverse = TRUE, levels = 3)
 ```
 
 Generalized Random Tessellation Stratified (GRTS) sampling works in three steps:
 
-1. **Build a nested square grid.** Place a square bounding box over the study area and split it into four equal quadrants (halving both horizontal coordinate $u$ and vertical coordinate $v$). Repeat this four-way split $H$ times to obtain a $2^H \times 2^H$ grid.
+1. **Build a nested square grid.** Place a square bounding box over the study area and split it into four equal quadrants by halving both horizontal coordinate $u$ and vertical coordinate $v$. Repeat this four-way split $H$ times to obtain a $2^H \times 2^H$ grid.
 
-2. **Label every cell by its quadrant path.** At the first split ($h = 1$), label the SW, NW, NE, and SE quadrants `0`, `1`, `2`, and `3`. Repeat inside each quadrant down to level $H$ and string the digits together.
-@fig-example-level2 (panel 1) shows the result after two splits ($H = 2$, 16 cells).
-For example, cell `30` sits in the SW corner (`0`) of the SE level-1 quadrant (`3`).
-Reading these addresses in order (`00` to `03`, ..., `30` to `33`) traces a space-filling curve (a Morton or Z-order curve) that visits all cells of one coarse quadrant before moving to the next.
-Jumping along this list by four cells at a time lands in a different level-1 quadrant every time.
-That gives spatial spread, though not yet randomness.
+2. **Label every cell by its quadrant path.** At the first split ($h = 1$), assign digits `0`, `1`, `2`, and `3` to the four quadrants (for example, SW, NW, NE, and SE in @fig-example-level2). Repeat inside each quadrant down to level $H$ and concatenate the digits.
+@fig-example-level2 (panel 1) shows the grid after two splits ($H = 2$, 16 cells).
+Cell `30`, for example, lies in the SW corner (`0`) of the SE level-1 quadrant (`3`).
+Following these addresses in fixed numerical order (`00` to `03`, ..., `30` to `33`) traces a space-filling Morton curve that visits all cells of one coarse quadrant before entering the next.
+Stepping along this list in jumps of four lands in a different coarse quadrant each time, providing spatial spread without randomness.
 
-3. **Randomly shuffle quadrants and flatten to a 1D line.** At each split, randomly permute the labels `0, 1, 2, 3` independently inside every parent quadrant.
-In @fig-example-level2, the top-level quadrants `[0, 1, 2, 3]` were shuffled into `[2, 0, 1, 3]`.
-There are two equivalent ways to order the shuffled addresses along a 1D line:
-   - *Hierarchical order* (Stevens and Olsen 2004): read digits from coarsest ($h = 1$) to finest ($h = H$), and draw a sample by taking equally spaced jumps from a random starting point (top row of @fig-example-level2).
-   - *Reverse hierarchical order* (Theobald et al. 2007): reverse the digits so the coarsest level ($h = 1$) comes last, and draw a sample simply by taking *consecutive* positions along the line (bottom row of @fig-example-level2).
+3. **Randomly shuffle quadrants and flatten to a 1D line.** At each split, draw an independent random permutation of `{0, 1, 2, 3}` inside every parent node.
+In @fig-example-level2, the top-level quadrants `[0, 1, 2, 3]` become `[2, 0, 1, 3]`.
+There are two ways to order the shuffled addresses along a 1D line:
+   - *Hierarchical order* (Stevens and Olsen 2004): concatenate digits from top level $h = 1$ down to $h = H$, and draw a sample by taking equally spaced jumps from a random start (top row of @fig-example-level2).
+   - *Reverse hierarchical order* (Theobald et al. 2007): place $h = 1$ in the *least* significant position and $h = H$ in the most significant position, so that a spatially balanced sample is obtained simply by taking *consecutive* elements along the line (bottom row of @fig-example-level2).
 
 ```{r}
 #| label: showcase-grts
@@ -360,7 +371,6 @@ showcase_grts_both <- function(
     TRUE,  levels, n, seed, text_size, randomise, start, per_row
   )
 
-  # A spans both rows; B, C = hierarchical; D, E = reverse hierarchical
   design <- "
     ABC
     ADE
@@ -382,6 +392,10 @@ showcase_grts_both <- function(
 #| fig-cap: "GRTS maps 2D space onto a 1D randomised ordered list, allowing
 #|   spatially balanced samples to be drawn either by systematic jumps
 #|   through the list (top) or by taking a consecutive block (bottom)."
+#| fig-alt: "Diagram comparing hierarchical and reverse-hierarchical GRTS
+#|   orderings on a 4 by 4 grid: systematic jumps on the hierarchical line
+#|   select the exact same four quadrant cells as four consecutive elements on
+#|   the reverse-hierarchical line."
 #| fig-width: 16
 #| fig-height: 10
 #| out-width: "100%"
@@ -399,47 +413,50 @@ showcase_grts_both(
 ### Original BAS implementation
 
 Balanced Acceptance Sampling (BAS; Robertson et al. 2013) avoids building a discrete grid altogether.
-Instead, it draws candidate points directly from a continuous *low-discrepancy* sequence—a deterministic point sequence designed to fill space evenly without clustering—over a bounding box around the study area.
-In the original BAS paper, candidates come from a two-dimensional Halton sequence and are kept in sequence order whenever they fall inside the polygon, stopping once $n$ points have been collected.
+Instead, it draws candidate points directly from a continuous *low-discrepancy* sequence—a deterministic sequence designed to cover space evenly—over a bounding box enclosing the study area.
+In the original BAS formulation, candidates come from a two-dimensional Halton sequence and are retained in sequence order whenever they fall inside the polygon, stopping once $n$ points have been accepted.
 
-Looked at side by side, GRTS (in reverse hierarchical order) and BAS share the exact same structure:
+Comparing reverse-ordered GRTS and BAS reveals a shared core:
 
-- Reverse-ordered GRTS lines up quadtree cells so that *any consecutive run* of indices is well spread across space.
-- BAS steps through a continuous sequence whose *prefixes* (the first $k$ elements for any $k$) are well spread across the bounding box.
+- Reverse-ordered GRTS arranges quadtree cells so that *any consecutive stretch* of indices is spread evenly across space.
+- BAS steps through a continuous sequence whose *prefixes* (the first $k$ points for any $k$) are spread evenly across the bounding box.
 
-Once we let the GRTS grid become arbitrarily fine instead of stopping at a coarse raster, the only real difference between continuous GRTS and BAS is *which point sequence* generates $(u_i, v_i)$.
-`sbsampling` builds directly on this insight: SRS, GRTS, and Sobol are three interchangeable point sequences plugged into one shared geometric engine.
+Once we replace a coarse raster grid with a continuous address space, the main difference between continuous GRTS and BAS is *which point sequence* produces $(u_i, v_i)$.
+
+**In short:** Both GRTS and BAS rely on sequences whose consecutive runs spread evenly across a bounding box.
+`sbsampling` separates the choice of point sequence (SRS, GRTS, or Sobol) from the geometric algorithm used to fit that sequence to a polygon.
 
 ## Three sequences, one recipe {#sec-sequences}
 
-In `sbsampling`, a sequence is a rule $i \mapsto (u_i, v_i) \in [0, 1)^2$ with two practical properties:
+In `sbsampling`, a sequence is a function $i \mapsto (u_i, v_i) \in [0, 1)^2$ with two practical properties:
 
-- **Direct access (stateless):** point $i$ is computed directly from `seed` and $i$, without stepping through points $0, \dots, i - 1$.
-- **Prefix stability:** the first $n_1$ points of a sample of size $n_2 > n_1$ (with the same seed and polygon) are identical to a sample of size $n_1$. Extending a survey in the field is just reading further down the sequence.
+- **Direct access (stateless):** element $i$ is computed directly from `seed` and $i$, without generating elements $0, \dots, i - 1$ first.
+- **Prefix stability:** the first $n_1$ elements of a sequence of length $n_2 > n_1$ (for a fixed seed and polygon) are identical to the $n_1$-element sample.
 
-Internally, each coordinate $u_i$ and $v_i$ is computed at 32-bit resolution (multiples of $2^{-32} \approx 2.3 \times 10^{-10}$), which the engine of @sec-engine maps onto the globe.
+Internally, each coordinate $u_i$ and $v_i$ is represented as a 32-bit fixed-point fraction in $[0, 1)$ (multiples of $2^{-32} \approx 2.33 \times 10^{-10}$, following standard quasi-Monte Carlo practice; Pharr et al. 2023), which the engine of @sec-engine maps onto the ellipsoid.
+This gives effectively continuous coordinate resolution: under $1\text{ cm}$ at the equator even on a global bounding box (and sub-millimetre on regional domains).
 
 Both balanced sequences follow a three-step recipe:
 
-1. **Digit reversal (radical inverse).** Write the index $i$ in base $b$ and mirror its digits across the decimal point so that the *last* (least significant) digit of $i$ controls the *coarsest* position in $[0, 1)$. Because the last digit cycles fastest as $i$ increases ($0, 1, 2, \dots$), consecutive indices automatically jump between coarse regions of space.
-2. **Nested scrambling.** Randomly permute the digit values at every branch of the digit tree (an Owen scramble). This turns a fixed mathematical sequence into a valid random probability sample while keeping its even spacing intact.
-3. **Coordinate decoding.** Turn the scrambled digits into the two unit-square coordinates $(u, v)$.
+1. **Digit reversal (radical inverse).** Write the index $i$ in base $b$ and mirror its digits across the radix point so that the *least* significant digit of $i$ controls the *coarsest* position in $[0, 1)$. Because the last digit cycles fastest as $i$ increments, consecutive indices automatically alternate across coarse sub-regions.
+2. **Nested scrambling.** Randomly permute the digit values at every node of the digit tree (an Owen scramble; Owen 1995). This turns a deterministic sequence into a probability sample with uniform marginal density while keeping its stratification intact.
+3. **Coordinate decoding.** Convert the scrambled digit string(s) into the unit-square pair $(u, v)$.
 
-GRTS and Sobol differ only in the base $b$ and whether the two axes are scrambled together or separately; simple random sampling skips the recipe altogether.
+GRTS and Sobol differ in the base $b$ and in whether the two axes are scrambled jointly or separately; simple random sampling skips the recipe altogether.
 
 ### Simple random sampling: the baseline {#sec-srs-seq}
 
-`sample_srs()` has no spatial structure at all.
-For each index $i$, a fast counter-based random number generator (SplitMix64) hashes `(seed, i)` into 64 random bits; the top 32 bits form $u_i$ and the bottom 32 bits form $v_i$.
-Points are independent and uniformly distributed, so clusters and gaps occur at the rate expected from pure chance.
-The generator uses its own internal key modifier ("domain separation") so that seed `k` in `sample_srs()` never shares random numbers with seed `k` in `sample_grts()` or `sample_sobol()`.
-SRS serves as the baseline against which spatial balance is judged in @sec-balance and @sec-efficiency.
+`sample_srs()` has no spatial stratification.
+For each index $i$, a reproducible random number generator (`SplitMix64`) turns `(seed, i)` directly into a pair of independent uniform coordinates $(u_i, v_i)$ in $[0, 1)$, without needing to generate the preceding points first.
+Points are independent and uniformly distributed, so clusters and gaps occur at the rate expected from independent uniform draws.
+The stream uses an internal domain-separation constant so that seed `k` in `sample_srs()` is statistically independent of seed `k` in `sample_grts()` and `sample_sobol()`.
+SRS serves as the unbalanced baseline in @sec-balance, @sec-awkward, and @sec-efficiency.
 
 ### GRTS as a scrambled van der Corput sequence {#sec-grts-steps}
 
-We can see the three-step recipe at work using the 16-cell level-2 example of @fig-example-level2 (bottom row, reverse hierarchical ordering).
-GRTS reads the index $i$ as a single base-4 number and converts it into $(u, v)$.
-Below we show the steps in the order that is easiest to picture; in code, scrambling happens on the digits *before* decoding them into $(u, v)$.
+We can trace the three-step recipe on a 16-cell ($H = 2$) grid.
+GRTS reads $i$ as a single base-4 integer and turns it into $(u, v)$.
+Below we present the three steps in the order easiest to visualise; in the engine, scrambling acts on the base-4 digits *before* Morton decoding.
 
 ```{r}
 #| label: vdc-helpers
@@ -453,11 +470,11 @@ vdc_digits <- function(i, levels = 2, base = 4) {
   ))
 }
 
-# Morton decoding: high bit of each digit -> u, low bit -> v.
-# Returns integer grid coordinates, 0 = west / south edge.
+# Engine Morton decoding (d = u_bit + 2 * v_bit):
+# low bit (d %% 2) -> u, high bit (d %/% 2) -> v.
 morton_decode <- function(digits) {
   w <- 2^(ncol(digits) - seq_len(ncol(digits)))
-  list(u = drop((digits %/% 2) %*% w), v = drop((digits %% 2) %*% w))
+  list(u = drop((digits %% 2) %*% w), v = drop((digits %/% 2) %*% w))
 }
 
 # draws a 2^levels x 2^levels grid with the sequence index in every cell
@@ -476,35 +493,33 @@ grid_plot <- function(u, v, label, side = 4, title = NULL) {
 
 1. **Digit reversal in base 4 (van der Corput sequence).**
 Write $i = d_1 d_0$ in base 4.
-Mirroring the digits across the radix point gives the van der Corput number $\phi_4(i) = 0.d_0 d_1$: the *least* significant digit $d_0$ becomes the *coarsest* quadtree level.
-Because $d_0$ cycles through `0, 1, 2, 3` every four steps, any 4 consecutive indices visit all four coarse quadrants once, and any $4^k$ consecutive indices visit every $2^k \times 2^k$ cell once.
-For example, $i = 11 = 2 \times 4^1 + 3 \times 4^0$ is $23_4$ in base 4.
-Reversing the digits gives $\phi_4(11) = 0.32_4$, which in base 10 is:
+Reversing the digits across the radix point gives $\phi_4(i) = 0.d_0 d_1$: the least significant digit $d_0$ becomes the coarsest level.
+Any 4 consecutive indices therefore cycle through all four values of $d_0$, and any $4^k$ consecutive indices visit all $4^k$ combinations of the $k$ coarsest digits.
+For example, $i = 11 = 2 \times 4^1 + 3 \times 4^0 = 23_4$ gives $\phi_4(11) = 0.32_4$, which in base 10 equals:
 
 $$\phi_4(11) = \frac{3}{4^1} + \frac{2}{4^2} = \frac{3}{4} + \frac{2}{16} = \frac{14}{16} = 0.875.$$
 
 2. **Morton decoding into $(u, v)$.**
-Each base-4 digit $d \in \{0, 1, 2, 3\}$ packs two binary bits $(\text{hi}, \text{lo})$ via $d = 2 \cdot \text{hi} + \text{lo}$: $0 = (0,0)$, $1 = (0,1)$, $2 = (1,0)$, and $3 = (1,1)$.
-At each level, one bit refines $u$ and the other refines $v$.
-For $i = 11$ ($\phi_4(11) = 0.32_4$), $d_0 = 3$ selects the coarse level-1 quadrant and $d_1 = 2$ selects the level-2 sub-quadrant inside it (@tbl-vdc-plain).
-Indices 0–3 visit the four quadrants (one point each), followed by 4–7, 8–11, and 12–15.
-After 16 points, every cell of the $4 \times 4$ grid contains one point—the exact square-grid stratification of GRTS.
+Each base-4 digit $d \in \{0, 1, 2, 3\}$ encodes two binary bits $(u_{\text{bit}}, v_{\text{bit}})$ via $d = u_{\text{bit}} + 2\,v_{\text{bit}}$: $0 = (0,0)$ (SW), $1 = (1,0)$ (SE), $2 = (0,1)$ (NW), and $3 = (1,1)$ (NE).
+At each level, the low bit ($d \bmod 2$) refines $u$ and the high bit ($\lfloor d / 2 \rfloor$) refines $v$.
+For $i = 11$ ($\phi_4(11) = 0.32_4$), $d_0 = 3$ selects the NE coarse quadrant $(1,1)$ and $d_1 = 2$ selects its NW sub-quadrant $(0,1)$, giving $(u, v) = (0.50, 0.75)$ in @tbl-vdc-plain.
+Indices 0–3 visit the four coarse quadrants once each, followed by 4–7, 8–11, and 12–15; after 16 points every cell of the $4 \times 4$ grid holds one point.
 
 ```{r}
 #| label: tbl-vdc-plain
 #| tbl-cap: "The first 16 indices of the unscrambled base-4 van der Corput
-#|  sequence, decoded into unit-square coordinates (u, v)."
+#|  sequence, decoded with the convention d = u_bit + 2 * v_bit."
 
 i <- 0:15
 d <- vdc_digits(i) # column 1 = d0 (level 1), column 2 = d1 (level 2)
 mc <- morton_decode(d)
-bits <- function(val) paste0("(", val %/% 2, ",", val %% 2, ")")
+uv_bits <- function(val) paste0("(", val %% 2, ",", val %/% 2, ")")
 
 data.frame(
   i = i,
   "d1 d0" = paste0(d[, 2], d[, 1]),
-  "level 1 digit d0 (hi,lo)" = paste0(d[, 1], " ", bits(d[, 1])),
-  "level 2 digit d1 (hi,lo)" = paste0(d[, 2], " ", bits(d[, 2])),
+  "level 1 digit d0 (u_bit, v_bit)" = paste0(d[, 1], " ", uv_bits(d[, 1])),
+  "level 2 digit d1 (u_bit, v_bit)" = paste0(d[, 2], " ", uv_bits(d[, 2])),
   u = mc$u / 4,
   v = mc$v / 4,
   check.names = FALSE
@@ -513,16 +528,15 @@ data.frame(
 ```
 
 3. **Nested uniform (Owen) scrambling.**
-At the root of the tree—and independently inside every quadrant at every deeper level—draw a random permutation of $\{0, 1, 2, 3\}$ and relabel the next digit.
-This is identical to the top-down shuffling in classical GRTS, and mathematically it is a base-4 Owen scramble (Owen 1995, 2003) applied *before* Morton decoding.
-@tbl-vdc-scramble shows the permutations from seed `518` of @fig-example-level2: one permutation at the root, plus four independent permutations inside the four level-1 quadrants.
+At every node of the digit tree, an independent uniformly random permutation (= a scramble) of $\{0, 1, 2, 3\}$ is drawn and applied to the next digit (Owen 1995, 2003).
+@tbl-vdc-scramble shows the permutations drawn in @fig-example-level2 (`seed = 518`): one permutation at the root and one inside each level-1 quadrant.
 Applying those lookup tables to @tbl-vdc-plain produces @tbl-vdc-scrambled and the right panel of @fig-vdc-grid.
-(Note that `construct_index()` labels quadrants clockwise from SW whereas `sbsampling`'s engine splits bits as $d = u_{\text{bit}} + 2\,v_{\text{bit}}$; because any fixed relabelling composed with a uniformly random permutation of all 24 orderings is still uniformly random, the resulting sampling distribution is identical.)
+(Note that @fig-example-level2 labelled quadrants clockwise `0 = SW, 1 = NW, 2 = NE, 3 = SE` rather than via $u_{\text{bit}} + 2\,v_{\text{bit}}$; because any fixed relabelling composed with a uniform draw over all 24 permutations is still uniformly distributed over all 24 permutations, both labellings define the exact same random design.)
 
 ```{r}
 #| label: tbl-vdc-scramble
-#| tbl-cap: "Permutations drawn at each node of the digit tree: the quadrant
-#|  visited for each base-4 digit value."
+#| tbl-cap: "Permutations drawn at each node of the digit tree (seed 518):
+#|  the quadrant visited for each base-4 digit value."
 
 rev2 <- construct_index(reverse = TRUE, levels = 2, seed = 518)
 geo <- matrix(as.integer(unlist(strsplit(rev2, ""))), ncol = 2, byrow = TRUE)
@@ -548,7 +562,7 @@ knitr::kable(perm)
 ```{r}
 #| label: tbl-vdc-scrambled
 #| tbl-cap: "The same 16 indices after nested uniform scrambling; cell addresses
-#|  match the reverse hierarchical panel of the GRTS figure."
+#|  match the reverse-hierarchical panel of @fig-example-level2."
 
 quad_east <- c(0, 0, 1, 1)
 quad_north <- c(0, 1, 1, 0)
@@ -569,10 +583,12 @@ data.frame(
 ```{r}
 #| label: fig-vdc-grid
 #| fig-cap: "Positions of the first 16 indices of a base-4 van der Corput
-#| sequence in the unit square. Left: unscrambled, Morton decoded. Right: after
-#| nested uniform scrambling with the permutations of the GRTS example (seed
-#| 518), reproducing the reverse hierarchical panel of @fig-example-level2.
-#| Thick lines mark level-1 quadrants."
+#| sequence in the unit square. Left: unscrambled, decoded with d = u_bit +
+#| 2 * v_bit. Right: after nested uniform scrambling with the permutations of
+#| @fig-example-level2 (seed 518). Thick lines mark level-1 quadrants."
+#| fig-alt: "Two 4 by 4 grids comparing unscrambled and scrambled base-4 van
+#| der Corput indices 0 to 15: in both grids indices 0 to 3 fall one in each
+#| coarse quadrant and 0 to 15 fill every cell once, in different orders."
 #| fig-width: 10
 #| fig-height: 5
 #| out-width: "90%"
@@ -582,69 +598,73 @@ grid_plot(mc$u, mc$v, i, title = "Unscrambled") +
   grid_plot(gu, gv, i, title = "Scrambled (seed 518)")
 ```
 
-Comparing the two panels highlights three key features of GRTS:
+Three properties stand out from @tbl-vdc-plain and @fig-vdc-grid:
 
-- **Same square stratification, randomised order.** Scrambling changes *which* quadrant and sub-cell are visited first, while guaranteeing that every run of 4 consecutive indices hits each coarse quadrant once and all 16 indices hit each $4 \times 4$ cell once.
-- **Clumping along individual axes remains possible.** In the unscrambled table, $u = 0$ occurs four times ($i = 0, 1, 4, 5$), and among the first four points two fall in the leftmost vertical quarter $[0, 1/4) \times [0, 1)$. Scrambling shuffles the four quadrants jointly—including swaps between $u$ and $v$—so points can still line up in the same vertical column or horizontal row.
-- **32 levels without storing a tree.** `sample_grts()` carries this construction down to 32 levels (a $2^{32} \times 2^{32}$ grid, sub-centimetre globally). Instead of building a tree in memory, it computes each node's permutation on the fly by hashing `(seed, path of digits above the node)`. Because a 64-bit integer holds 32 base-4 digits, `sample_grts()` supports indices up to $2^{53}$ (the largest integer R represents exactly in double precision).
+- **Preserved square stratification.** Scrambling changes *which* quadrant and sub-cell are visited when, while ensuring that every run of 4 consecutive indices visits each coarse quadrant once and all 16 indices visit each $4 \times 4$ cell once.
+- **Unconstrained single-axis projections.** In @tbl-vdc-plain, the first four points ($i = 0, 1, 2, 3$) fall in either the bottom or the top row. Because the base-4 scramble permutes all four quadrants jointly—including swaps between $u$ and $v$—multiple points can still share the same vertical column or horizontal row.
+- **32 levels without storing a tree.** `sample_grts()` extends this construction to 32 base-4 digits (a $2^{32} \times 2^{32}$ grid). Rather than storing permutations in memory, each node's permutation is computed on demand by hashing `(seed, original digits above the node)`. Because 32 base-4 digits consume a 64-bit integer index, `sample_grts()` supports indices up to $2^{53}$ (the largest consecutive integer representable exactly as an R `double`).
 
-### Sobol: the same recipe, applied to each axis separately {#sec-sobol-recipe}
+### Sobol: the same recipe, applied per axis {#sec-sobol-recipe}
 
-`sample_sobol()` follows the same three-step recipe, except it works in **base 2** on $u$ and $v$ independently:
+`sample_sobol()` applies the same three-step recipe in **base 2**, keeping $u$ and $v$ separate:
 
-1. **Digit reversal in base 2.** Coordinate $u$ is the base-2 van der Corput sequence (reversing the binary bits of $i$). Coordinate $v$ multiplies the binary bits of $i$ by a carefully chosen binary matrix (the direction numbers of Joe and Kuo 2008) before reversing them, ensuring that $u$ and $v$ never collide in the same row, column, or dyadic rectangle.
-2. **Separate Owen scramble per axis.** Each coordinate's 32 bits are scrambled on their own using a fast hash-based Owen scramble (Burley 2020; Vegdahl 2021): bit $k$ of $u$ is flipped randomly based on `seed` and the $k - 1$ coarser bits of $u$ (and likewise for $v$ with an independent axis seed).
-3. **Decode.** None needed: the two scrambled 32-bit fractions are already $(u_i, v_i)$. Interleaving their bits into a 1D Morton code is only done if `"routing"` is requested (@sec-algorithms).
+1. **Digit reversal in base 2.** Coordinate $u$ is the base-2 van der Corput sequence (reversing the binary bits of $i$).
+Coordinate $v$ multiplies the binary bits of $i$ by a binary generator matrix (the direction numbers of Joe and Kuo 2008; Pharr et al. 2023) so that the pair forms a $(0, 2)$-sequence (@sec-tsnet).
+Because each binary bit of $i$ drives both $u$ and $v$ through 32 direction vectors, `sample_sobol()` covers $2^{32}$ indices.
 
-Scrambling $u$ and $v$ separately in base 2—rather than shuffling four quadrants together in base 4—is the single reason Sobol achieves stronger axis-aligned balance than GRTS, as @sec-balance shows next.
+2. **Separate Owen scramble per axis.** Each coordinate's 32 bits are scrambled independently via a fast hash-based Owen scramble (Burley 2020; Vegdahl 2021): every bit of $u$ is conditionally flipped using a hash of `seed` and all coarser bits of $u$ (and similarly for $v$ with a separate axis seed).
+3. **Decode.** No decoding step is needed: the two scrambled 32-bit fractions directly give $(u_i, v_i)$. Bit-interleaving into a 1D Morton code is performed only when `"routing"` is selected (@sec-algorithms).
 
 ### The three sequences side by side
 
 | Feature | `sample_srs()` | `sample_grts()` | `sample_sobol()` |
 |:--|:--|:--|:--|
 | Index $i \to (u_i, v_i)$ | 64-bit hash split into $(u, v)$ | Base-4 digit reversal, Morton decoded into $(u, v)$ | Two base-2 digital sequences from the bits of $i$ |
-| Randomisation | Independent draws (SplitMix64) | Nested random permutation of all 4 quadrants at every tree node | Independent hash-based Owen scramble on $u$ and on $v$ |
+| Randomisation | Independent draws (`SplitMix64`) | Nested random permutation of all 4 quadrants at every tree node | Independent hash-based Owen scramble on $u$ and on $v$ |
 | Shapes stratified | None | Aligned $2^k \times 2^k$ squares (for any $4^k$ consecutive indices) | All dyadic rectangles of equal area: squares, strips, and blocks |
 | Maximum sequence index | $2^{53}$ | $2^{53}$ | $2^{32}$ |
-| Fast skip for acceptance sampling | No | Yes (index plan, @sec-algorithms) | No |
+| Residue skip for acceptance sampling | No | Yes (index plan, @sec-index-plan) | No |
 | Algorithms available | `"acceptance sampling"`, `"routing"` | `"acceptance sampling"`, `"warp"`, `"routing"` | `"acceptance sampling"`, `"warp"`, `"routing"` |
 
 : Summary of the three point sequences in `sbsampling`. {#tbl-sequences}
 
+**In short:** All three sequences are stateless maps $i \mapsto (u_i, v_i) \in [0, 1)^2$.
+SRS draws independent points, GRTS scrambles base-4 quadrant trees (stratifying squares up to index $2^{53}$), and Sobol scrambles base-2 coordinates per axis (stratifying rectangles of every aspect ratio up to index $2^{32}$).
+
 ## What "spatially balanced" means {#sec-balance}
 
-For sequences on the unit square, spatial balance has a concrete, countable definition.
-In `sbsampling`, the unit square $(u, v) \in [0, 1)^2$ represents the bounding box in equal-area coordinates (@sec-engine), so equal-sized rectangles in $(u, v)$ correspond to regions of equal *surface area* on the Earth.
+For sequences on the unit square, spatial balance can be defined and counted directly.
+In `sbsampling`, the unit square $(u, v) \in [0, 1)^2$ represents the sequence bounding box in equal-area coordinates (@sec-engine), so equal-area rectangles in $(u, v)$ correspond to regions of equal surface area on the ellipsoid.
 
-### Halving rectangles and $(0, 2)$-nets {#sec-tsnet}
+### Elementary intervals and $(t, m, s)$-nets {#sec-tsnet}
 
-Suppose we split the unit square in half repeatedly along $u$, along $v$, or along a mix of both.
-Any rectangle obtained by $k_1$ vertical halvings and $k_2$ horizontal halvings is called a **dyadic elementary interval** (Burley 2020):
+Split the unit square in half repeatedly along $u$, along $v$, or along a combination of both.
+Any rectangle formed by $k_1$ vertical halvings and $k_2$ horizontal halvings is a **dyadic elementary interval** (Niederreiter 1992):
 
 $$E = \left[\frac{a}{2^{k_1}}, \frac{a+1}{2^{k_1}}\right) \times \left[\frac{b}{2^{k_2}}, \frac{b+1}{2^{k_2}}\right), \qquad k_1, k_2 \in \mathbb{N}_0,$$
 
-and has area $2^{-(k_1 + k_2)}$.
-A point set of size $n = 2^m$ is called a **$(0, m, 2)$-net** if *every* such rectangle of area $2^{-m}$—regardless of its aspect ratio—contains **exactly one point**.
-A sequence is a **$(0, 2)$-sequence** if every aligned block of $2^m$ consecutive indices ($0 \dots 2^m - 1$, $2^m \dots 2^{m+1} - 1$, and so on) forms a $(0, m, 2)$-net.
-Per-axis Owen scrambling preserves this guarantee intact (Owen 1995).
+with area $2^{-(k_1 + k_2)}$.
+A point set of size $n = 2^m$ is a **$(0, m, 2)$-net in base 2** if *every* dyadic elementary interval of area $2^{-m}$ contains **exactly one point** (Niederreiter 1992).
+(More generally, in a $(t, m, s)$-net in $s$ dimensions, elementary intervals of volume $2^{t-m}$ contain $2^t$ points, so $t = 0$ represents the tightest possible stratification.)
+A sequence is a **$(0, 2)$-sequence** if every aligned block of $2^m$ consecutive indices ($k\,2^m, \dots, (k+1)\,2^m - 1$) forms a $(0, m, 2)$-net.
+Per-axis Owen scrambling preserves this property (Owen 1995).
 
-For $n = 16 = 2^4$ ($m = 4$), there are five ways to partition the unit square into 16 equal-area dyadic rectangles with $k_1 + k_2 = 4$ (@fig-elementary-intervals):
+For $n = 16 = 2^4$ ($m = 4$), there are five dyadic partitions of area $1/16$ ($k_1 + k_2 = 4$; @fig-elementary-intervals):
 
 * **Squares ($4 \times 4$, $k_1 = 2, k_2 = 2$):** 16 squares of size $1/4 \times 1/4$.
-* **Vertical strips ($16 \times 1$, $k_1 = 4, k_2 = 0$):** 16 narrow columns of width $1/16$ spanning the full height.
-* **Horizontal strips ($1 \times 16$, $k_1 = 0, k_2 = 4$):** 16 narrow rows of height $1/16$ spanning the full width.
+* **Vertical strips ($16 \times 1$, $k_1 = 4, k_2 = 0$):** 16 columns of width $1/16$.
+* **Horizontal strips ($1 \times 16$, $k_1 = 0, k_2 = 4$):** 16 rows of height $1/16$.
 * **Rectangular blocks ($8 \times 2$ and $2 \times 8$):** 16 blocks of size $1/8 \times 1/2$ or $1/2 \times 1/8$.
 
-The three sequences differ sharply in which of these partitions they balance:
+The three sequences differ in which of these partitions they stratify:
 
-- **Sobol** balances **all five shapes** simultaneously for every $n = 2^m$. Every column, every row, every block, and every square gets exactly one point.
-- **GRTS** balances **only the squares** ($k_1 = k_2$, when $n = 4^k$), though it achieves this for *any* sliding window of $4^k$ consecutive indices rather than only aligned blocks. Because GRTS permutes quadrants across axes, it places no restriction on thin strips or oblong blocks: some vertical columns or horizontal rows receive two or three points while neighbouring strips remain empty. Whenever an environmental variable follows a north–south or east–west gradient (temperature, latitude, distance from a straight coastline), uneven coverage of strips increases estimation error.
-- **SRS** balances **none of them**: for $n = 16$, any cell of area $1/16$ has only a $(15/16)^{15} \approx 0.38$ chance of holding exactly one point.
+- **Sobol** is a $(0, 2)$-sequence and stratifies **all five shapes** simultaneously in every aligned block of $2^m$ points.
+- **GRTS** stratifies **only the squares** ($k_1 = k_2$, so $n = 4^k$), doing so for *any* $4^k$ consecutive indices rather than only aligned blocks. It places no constraint on strips or oblong blocks, leaving 1D marginal projections uneven when a response varies mainly along longitude or latitude.
+- **SRS** stratifies **none of them**: for $n = 16$, any cell of area $1/16$ holds exactly one point with probability $(15/16)^{15} \approx 0.38$.
 
-### Seeing it {#sec-net-fig}
+### Counting points per cell {#sec-net-fig}
 
-We can test this directly by running `"acceptance sampling"` on a $1^\circ \times 1^\circ$ polygon from $(0^\circ, 0^\circ)$ to $(1^\circ, 1^\circ)$.
-Because the polygon fills its own bounding box completely, zero points are rejected and the returned coordinates (mapped back to $(u, v)$ via the equal-area transform `authalic_s()`) are the raw sequence points themselves.
+To inspect the raw sequences without polygon clipping, we run `"acceptance sampling"` on a $1^\circ \times 1^\circ$ polygon from $(0^\circ, 0^\circ)$ to $(1^\circ, 1^\circ)$, where zero points are rejected, and invert latitude back to $v$ via `authalic_s()` (see @sec-coordinate-transform).
 
 ```{r}
 #| label: balance-helpers
@@ -726,9 +746,11 @@ shapes <- data.frame(k1 = 4:0, k2 = 0:4)
 #| fig-cap: "The first 16 points of an SRS, GRTS, and Sobol sequence
 #|  (seed 213) on the unit square, tested against the five dyadic partitions
 #|  of area 1/16 (columns: columns along u x rows along v). Cells containing
-#|  exactly one point are grey; empty or multi-point cells are orange. Sobol
-#|  has zero orange cells across all five shapes; GRTS guarantees grey cells
-#|  for the 4 x 4 squares only."
+#|  exactly one point are grey; empty or multi-point cells are orange."
+#| fig-alt: "Fifteen-panel grid (3 rows for SRS, GRTS, Sobol by 5 dyadic cell
+#|  aspect ratios): SRS has many orange unbalanced cells in all 5 columns, GRTS
+#|  is completely grey in the 4x4 column and partly orange in the other 4
+#|  columns, and Sobol is completely grey across all 5 columns."
 #| fig-width: 12
 #| fig-height: 7.5
 #| out-width: "100%"
@@ -750,12 +772,12 @@ panels <- unlist(
 wrap_plots(panels, ncol = nrow(shapes))
 ```
 
-Because a single seed might look better or worse by chance, @tbl-net-share averages the fraction of cells containing exactly one point over 200 seeds.
+@tbl-net-share averages the fraction of cells containing exactly one point across 100 seeds.
 
 ```{r}
 #| label: tbl-net-share
-#| tbl-cap: "Average fraction of dyadic cells of area 1/16 that contain
-#|  exactly one of the first 16 points, averaged over 200 seeds."
+#| tbl-cap: "Average share of dyadic elementary intervals of area 1/16 that
+#|  contain exactly one of the first 16 points, averaged over 100 seeds."
 
 share_exactly_one <- function(sampler, seeds, n = 16) {
   res <- vapply(seeds, function(sd) {
@@ -771,27 +793,35 @@ share_exactly_one <- function(sampler, seeds, n = 16) {
   rowMeans(res)
 }
 
-tab_share <- sapply(samplers, share_exactly_one, seeds = 1:200)
+tab_share <- sapply(samplers, share_exactly_one, seeds = 1:100)
 rownames(tab_share) <- paste0(2^shapes$k1, " x ", 2^shapes$k2)
+grts_non_sq <- round(
+  range(tab_share[rownames(tab_share) != "4 x 4", "GRTS"]), 2
+)
+srs_4x4 <- round(tab_share["4 x 4", "SRS"], 2)
 knitr::kable(tab_share, digits = 2)
 ```
 
-In the `4 x 4` row, both GRTS and Sobol score a perfect `1.00`, compared to `0.38` for SRS.
-Across all rectangular and strip partitions, Sobol stays at `1.00`, while GRTS drops toward `0.55`–`0.69`.
+In the `4 x 4` row, both GRTS and Sobol reach 1, compared to `r sprintf("%.2f", srs_4x4)` for SRS.
+On rectangular blocks and thin strips, Sobol remains at 1, whereas GRTS ranges between `r sprintf("%.2f", grts_non_sq[1])` and `r sprintf("%.2f", grts_non_sq[2])`.
 
 ### Prefixes and sample sizes that are not powers of two {#sec-prefix}
 
-Real surveys rarely ask for $n = 16$ or $n = 64$ sites, and field crews often draw extra replacement sites ("oversample") when locations turn out to be inaccessible.
-What matters in practice is therefore how balanced *every prefix* $k = 1, 2, 3, \dots$ is.
-Consider the 16 cells of the $4 \times 4$, $8 \times 2$, and $16 \times 1$ partitions, and call a cell "balanced" after $k$ points if it holds either $\lfloor k / 16 \rfloor$ or $\lceil k / 16 \rceil$ points (for instance, 1 or 2 points when $k = 20$).
-@fig-prefix-balance tracks the share of balanced cells as $k$ grows from 1 to 32.
+In practice, sample sizes are rarely powers of two, and samples are often extended when field sites turn out to be inaccessible.
+What matters is therefore how balanced *every prefix* $k = 1, 2, \dots$ is.
+For the 16 cells of the $16 \times 1$, $8 \times 2$, and $4 \times 4$ partitions, call a cell balanced after $k$ points if its count equals either $\lfloor k / 16 \rfloor$ or $\lceil k / 16 \rceil$.
+@fig-prefix-balance tracks the fraction of balanced cells for $k = 1, \dots, 32$.
 
 ```{r}
 #| label: fig-prefix-balance
-#| fig-cap: "Fraction of the 16 cells in three equal-area partitions that hold
+#| fig-cap: "Share of the 16 cells in three equal-area partitions that hold
 #|  floor(k/16) or ceiling(k/16) of the first k points, averaged over 100
-#|  seeds. Sobol stays at 1 across every sample size k and every shape; GRTS
-#|  stays at 1 only on the 4 x 4 squares. Dotted lines mark k = 4, 8, 16, 32."
+#|  seeds. Sobol stays at 1 across every k and shape; GRTS (dashed) overlaps
+#|  Sobol at 1 on the 4 x 4 squares. Dotted lines mark k = 4, 8, 16, 32."
+#| fig-alt: "Three line charts (16x1, 8x2, 4x4) of balanced cell share versus
+#|  prefix size k from 1 to 32: Sobol is a flat horizontal line at 1.0 in all
+#|  three charts, GRTS is flat at 1.0 in 4x4 and shows sharp V-dips at k = 16
+#|  and 32 in 16x1 and 8x2, and SRS dips in all three charts."
 #| fig-width: 10
 #| fig-height: 3.4
 #| out-width: "100%"
@@ -827,180 +857,173 @@ curve <- aggregate(balanced ~ sequence + shape + k, data = curve, FUN = mean)
 curve$sequence <- factor(curve$sequence, levels = names(samplers))
 curve$shape <- factor(curve$shape, levels = unique(curve$shape))
 
-ggplot(curve, aes(k, balanced, colour = sequence)) +
+ggplot(curve, aes(k, balanced, colour = sequence, linetype = sequence)) +
   geom_vline(xintercept = c(4, 8, 16, 32), linetype = 3, colour = "grey60") +
-  geom_line(linewidth = 0.8) +
+  geom_line(linewidth = 0.85) +
+  scale_linetype_manual(
+    values = c(SRS = "solid", GRTS = "dashed", Sobol = "solid")
+  ) +
   facet_wrap(~shape, nrow = 1) +
   scale_y_continuous(limits = c(0, 1)) +
   labs(
     x = "Prefix size k",
     y = "Share of cells with a balanced count",
-    colour = NULL
+    colour = NULL,
+    linetype = NULL
   ) +
   theme_minimal()
 ```
 
-Why does Sobol stay pinned at 1 for *every* integer $k$, not just powers of two?
-Write any sample size as $k = 16q + r$ with $0 \le r < 16$.
-The first $16q$ points consist of $q$ complete blocks of 16, placing exactly $q$ points into every cell.
-The remaining $r$ points belong to the next block of 16, which itself cannot visit any cell twice—so those $r$ points land in $r$ *distinct* cells.
-Every cell therefore holds $q$ or $q + 1$ points for every $k$.
-The exact same reasoning holds for GRTS on $4 \times 4$ squares, whereas on oblong blocks and strips GRTS dips below 1 for arbitrary $k$.
+Two details explain the shape of @fig-prefix-balance:
 
-Note why SRS and unstratified GRTS dip sharply at $k = 16$ and $k = 32$: whenever $k$ is not a multiple of 16, two counts ($\lfloor k/16 \rfloor$ and $\lceil k/16 \rceil$) are tolerated per cell (e.g. both 0 and 1 at $k = 15$, or 1 and 2 at $k = 17$), whereas at exact multiples of 16 only a single exact count ($k/16$) qualifies—matching @tbl-net-share at $k = 16$.
+- **Why Sobol (and GRTS on $4 \times 4$ squares) stay at 1 for every $k$:** Write $k = 16q + r$ with $0 \le r < 16$.
+The first $q$ complete blocks of 16 deposit $q$ points per cell, and the $r$ remaining points belong to the next block of 16 and therefore fall in $r$ distinct cells, giving every cell $q$ or $q + 1$ points.
+- **Why SRS—and GRTS on strips and rectangular blocks—dip sharply at multiples of 16 ($k = 16, 32$):** Those V-shaped dips come from the definition of the indicator, not from a sudden change in the sequences.
+Whenever $k$ is not a multiple of 16, *two* counts ($\lfloor k/16 \rfloor$ and $\lceil k/16 \rceil$) qualify as balanced (for example, 0 or 1 point at $k = 15$, and 1 or 2 points at $k = 17$).
+At exact multiples of 16, $\lfloor k/16 \rfloor = \lceil k/16 \rceil$, so only a *single* exact count ($k/16$) qualifies, matching @tbl-net-share at $k = 16$.
 
-### What this buys, and what polygon boundaries change {#sec-balance-what}
-
-Stratifying rectangles of all aspect ratios pays off statistically whenever a variable changes smoothly across space:
-
-- If a response varies mainly along longitude or latitude, estimating its mean depends on spreading points evenly along that single axis—where Sobol stratifies thin strips and GRTS does not.
-- If a response varies equally in all directions at the scale of square blocks, GRTS and Sobol perform similarly.
-
-@sec-efficiency tests this on smooth spatial surfaces.
-First, however, we have to get from the unit square $[0, 1)^2$ onto an arbitrary polygon on the curved Earth—the job of the shared engine (@sec-engine) and the three fitting algorithms (@sec-algorithms).
+**In short:** On the full bounding box, Sobol stratifies squares, oblong blocks, and thin strips for every prefix $k$, whereas GRTS guarantees that balance on aligned squares only.
+How much of this stratification survives inside an irregular polygon depends on the fitting algorithm (@sec-algorithms).
 
 ## The shared engine {#sec-engine}
 
-Everything in this section is shared verbatim by `sample_srs()`, `sample_grts()`, and `sample_sobol()`.
-The engine asks a sequence for nothing more than the unit-square pair $(u_i, v_i)$ at index $i$.
+Everything in this section is shared across `sample_srs()`, `sample_grts()`, and `sample_sobol()`.
+The engine requires nothing from a sequence beyond the pair $(u_i, v_i)$ for a requested index $i$.
 
-### Continuous domains without building a raster grid
+### Continuous domains without grid discretisation
 
-Classical software implementations of continuous GRTS approximate a polygon by generating a dense grid of raster cells or points ($N = 4^H$), ordering all $N$ cells in memory, drawing $n$ cells, and jittering a point inside each chosen cell.
-That workflow creates two bottlenecks:
+Classical software implementations of continuous GRTS approximate a polygon by building a dense raster or point grid ($N = 4^H$) in memory, sorting all $N$ cells along a 1D address line, and jittering within selected cells.
+That creates memory pressure over large regions and ties spatial resolution to the chosen grid step $H$.
+By evaluating $(u_i, v_i)$ at 32-bit resolution on demand and clipping vector boundaries directly, `sbsampling` avoids allocating a background grid.
 
-1. **Memory limits:** Covering a region or country at fine resolution requires hundreds of millions of grid cells and gigabytes of RAM.
-2. **Resolution limits:** Sample locations are locked to the chosen grid resolution $H$.
+### Equal-area coordinates on the ellipsoid {#sec-coordinate-transform}
 
-Because `sbsampling` evaluates $(u_i, v_i)$ directly at 32-bit resolution per axis ($2^{32} \times 2^{32}$ positions) and clips the true vector boundary on the fly, it needs no background grid in memory at any point.
+Sampling longitude and latitude $(\text{lon}, \text{lat})$ directly on a flat Cartesian plane distorts surface area because a degree of longitude narrows toward the poles by $\cos(\text{lat})$.
+Rather than requiring users to project polygons into a local equal-area CRS beforehand, `sbsampling` maps $(u, v) \in [0, 1)^2$ onto an equal-area plane $(\text{lon}, s)$ directly on the ellipsoid:
 
-### Equal-area coordinates on the ellipsoid
+$$\text{lon} = \text{lon}_{\min} + u \cdot (\text{lon}_{\max} - \text{lon}_{\min}), \qquad s = s_{\min} + v \cdot (s_{\max} - s_{\min}),$$
 
-Treating longitude and latitude $(\text{lon}, \text{lat})$ as flat Cartesian coordinates distorts surface area: a $1^\circ \times 1^\circ$ box near $60^\circ\text{N}$ has only half the physical area of a $1^\circ \times 1^\circ$ box at the equator because meridians converge by $\cos(\text{lat})$.
-Usually, users have to project polygons into a local equal-area coordinate reference system (CRS) before sampling.
+where $s = \sin(\beta) \in [-1, 1]$ is the sine of the **authalic latitude** $\beta$ (an auxiliary latitude defined such that equal intervals of $\Delta\text{lon} \cdot \Delta\sin(\beta)$ have equal physical surface area on the ellipsoid), which is then inverted back to geodetic latitude $\text{lat}$.
+Equal-area rectangles in $(u, v)$ therefore correspond to equal square kilometres anywhere on Earth.
 
-`sbsampling` avoids manual projection by working natively in an equal-area coordinate plane $(\text{lon}, s)$.
-On a sphere, surface area in a latitude–longitude rectangle is proportional to $\Delta\text{lon} \cdot \Delta\sin(\text{lat})$.
-On the slightly flattened WGS 84 ellipsoid, replacing geodetic latitude $\phi$ with the **authalic latitude** $\beta$—an auxiliary latitude defined so that bands of $\beta$ on a sphere have the exact same surface area as bands of $\phi$ on the ellipsoid—gives an exact area-preserving coordinate $s = \sin(\beta) \in [-1, 1]$.
+::: {.callout-note collapse="true"}
+### Technical detail: WGS 84 authalic latitude inversion
 
-Given a bounding box $[\text{lon}_{\min}, \text{lon}_{\max}] \times [\text{lat}_{\min}, \text{lat}_{\max}]$, a sequence point $(u, v) \in [0, 1)^2$ maps onto the globe via:
+For geodetic latitude $\phi$ on the WGS 84 ellipsoid (eccentricity $e \approx 0.081819$), Snyder's authalic function is
 
-$$\text{lon} = \text{lon}_{\min} + u \cdot (\text{lon}_{\max} - \text{lon}_{\min}),$$
-$$s = s_{\min} + v \cdot (s_{\max} - s_{\min}),$$
-
-followed by a fast Newton–Raphson step that inverts $s = \sin(\beta)$ back to WGS 84 geodetic latitude $\text{lat}$ to machine precision.
-Because rectangles of equal area in $(u, v)$ map to regions of equal physical square kilometres on the WGS 84 ellipsoid, point density per $\text{km}^2$ is strictly uniform from the equator to the poles.
+$$q(\phi) = (1 - e^2)\left(\frac{\sin\phi}{1 - e^2\sin^2\phi} + \frac{\operatorname{atanh}(e\sin\phi)}{e}\right), \qquad s = \sin\beta = \frac{q(\phi)}{q(\pi/2)}.$$
+To map $s$ back to geodetic latitude $\phi$, the engine starts from $\phi_0 = \arcsin(s)$ and runs at most four Newton–Raphson steps on $q(\phi) - s\,q(\pi/2) = 0$, converging to machine precision because $e^2 \approx 0.0067$ is small.
+:::
 
 ### The sequence domain and `master_bbox` {#sec-master-bbox}
 
-To apply the mapping above, the engine needs a reference rectangle $[\text{lon}_{\min}, \text{lon}_{\max}] \times [\text{lat}_{\min}, \text{lat}_{\max}]$ on which $(u, v) \in [0, 1)^2$ lives:
+The transformation above maps $[0, 1)^2$ onto a reference bounding box $[\text{lon}_{\min}, \text{lon}_{\max}] \times [\text{lat}_{\min}, \text{lat}_{\max}]$:
 
-- **Default (`master_bbox = NULL`):** the tight bounding box of the input polygon is used. Every polygon gets its own tailored coordinate frame, maximizing the share of the box covered by the polygon.
-- **Custom `master_bbox = c(xmin, ymin, xmax, ymax)`:** the user fixes a shared outer frame (for example, an entire country or continent). Every call that passes the same `master_bbox` and `seed` evaluates the exact same global stream of candidate locations. When combined with `"acceptance sampling"`, this creates a **master sample**: two sub-regions or overlapping polygons sampled separately will select the *exact same points* (with identical coordinates and `rank`) inside their overlap. (If the polygon extends outside `master_bbox`, only the portion inside `master_bbox` is sampled and a warning is raised.)
+- **Default (`master_bbox = NULL`):** the tight bounding box of the polygon (`bbox`) is used, maximising the polygon's fill ratio.
+- **Custom `master_bbox = c(xmin, ymin, xmax, ymax)`:** fixes a shared outer coordinate frame (such as a country or monitoring region). All calls using the same `master_bbox` and `seed` evaluate the same candidate stream. Paired with `"acceptance sampling"`, overlapping or adjacent polygons automatically draw from a common **master sample**. (If the input polygon extends outside `master_bbox`, only the intersection inside `master_bbox` is sampled and a warning is issued.)
 
 ### The exact-area quadtree {#sec-quadtree}
 
-While `"acceptance sampling"` only needs fast point-in-polygon tests (accelerated by R-trees over polygon parts and edges), `"warp"` and `"routing"` need to know the exact surface area of the polygon inside nested sub-rectangles of the bounding box.
-The engine computes these areas lazily through a top-down **exact-area quadtree**:
+Whereas `"acceptance sampling"` relies on R-tree-accelerated point-in-polygon tests, `"warp"` and `"routing"` use a lazy top-down **exact-area quadtree** in $(\text{lon}, s)$ space to push points into the polygon without rejection.
+Starting at the sequence bounding box (`depth = 0`), any cell containing at least one target point is quartered at its midpoint into four equal sub-rectangles, the polygon's exact area inside each quadrant is measured by analytical polygon clipping, and empty branches with zero target points are pruned.
+Subdivision stops at `depth = 28`; that is, after **28 halvings per axis**, where each leaf cell spans $2^{-28}$ of the bounding box ($\approx 3.7 \times 10^{-9}$ degrees of longitude, or roughly $15\text{ cm} \times 4.7\text{ cm}$ at the equator even for a global `master_bbox`, and sub-millimetre for a county).
+Each point reaching a leaf is placed at the area-weighted centroid of the clipped polygon piece inside that leaf, ensuring every returned coordinate lies inside the polygon and outside any interior holes.
 
-1. **Edge densification and projection.** Before traversal starts, polygon exterior rings and interior holes are transformed into the equal-area $(\text{lon}, s)$ plane. Any polygon segment spanning more than $0.01^\circ$ in longitude or latitude is subdivided linearly in $(\text{lon}, \text{lat})$ first so that straight lines in $(\text{lon}, \text{lat})$ curve faithfully in $(\text{lon}, s)$. Exterior rings carry positive sign ($+1$) and holes carry negative sign ($-1$).
-2. **Exact polygon clipping.** Starting from the root bounding box (`depth = 1`), any cell that holds at least one target sample point is split into four equal sub-rectangles at its midpoint $(\text{lon}_{\text{mid}}, s_{\text{mid}})$. Each active ring is clipped cleanly against the four straight edges of each quadrant (using Sutherland–Hodgman polygon clipping), and its exact signed area is computed with an origin-shifted shoelace formula that avoids floating-point cancellation even for tiny cells.
-3. **Pruning and leaf resolution.** Quadrants to which zero sample points are assigned are never subdivided further, keeping work proportional to $n$ rather than to the total grid size. Recursion stops at `depth = 28`, where each leaf cell is $2^{-28}$ of the bounding box along each axis—roughly $15\text{ cm} \times 7\text{ cm}$ even for a global `master_bbox`, and sub-millimetre for a county or region. Inside that leaf cell, the sample point is placed at the area-weighted centroid of the clipped polygon piece, guaranteeing that every returned point lies strictly inside the geometry (and never inside a hole).
+::: {.callout-note collapse="true"}
+### Technical detail: edge densification, clipping, and numerical precision
+
+Before building the quadtree, polygon exterior rings (sign $+1$) and hole rings (sign $-1$) are densified so that segments longer than $0.01^\circ$ in $(\text{lon}, \text{lat})$ are split linearly before transforming to $(\text{lon}, s)$.
+At each quadtree node, active rings are clipped against the four axis-aligned quadrant bounds via Sutherland–Hodgman clipping.
+Clipped ring areas and leaf centroids are evaluated with an origin-shifted shoelace formula (shifting coordinates relative to the first vertex of each clipped ring) to avoid catastrophic floating-point cancellation in tiny leaf cells far from $(0^\circ, 0^\circ)$.
+:::
+
+**In short:** Every sequence runs on the same equal-area $(\text{lon}, \sin\beta)$ plane, within either the polygon's tight `bbox` or a shared `master_bbox`, backed by fast spatial indexing for acceptance sampling and a 28-split exact-area quadtree for warp and routing.
 
 ## Three ways to fit a sequence to a polygon {#sec-algorithms}
 
-All three sequence samplers—`sample_srs()`, `sample_grts()`, and `sample_sobol()`—run on exact continuous polygon geometries through the same set of fitting algorithms (@tbl-grid).
-`sample_grts()` and `sample_sobol()` expose all three (`"acceptance sampling"`, `"warp"`, and `"routing"`).
-`sample_srs()` exposes `"acceptance sampling"` and `"routing"` (with `"routing"` as its fast zero-rejection default); `"warp"` is omitted for `sample_srs()` because warping independent uniform random coordinates yields another independent uniform sample at slightly more work than 1D routing, with no spatial structure to preserve.
+`sample_srs()`, `sample_grts()`, and `sample_sobol()` all operate on the exact continuous polygon geometry using the algorithms listed in @tbl-grid.
+`sample_grts()` and `sample_sobol()` expose `"acceptance sampling"`, `"warp"`, and `"routing"`.
+`sample_srs()` exposes `"acceptance sampling"` and `"routing"` (its default); `"warp"` is omitted for `sample_srs()` because applying a 2D area-preserving transformation to independent uniform points produces another independent uniform sample at slightly higher cost than 1D routing, without any net structure to preserve.
 
 ### Acceptance sampling (`algorithm = "acceptance sampling"`) {#sec-alg-acceptance}
 
-Acceptance sampling steps through the chosen sequence in index order $i = 0, 1, 2, \dots$, maps each $(u_i, v_i)$ into the sequence bounding box via @sec-engine, and keeps the point if it falls inside the polygon, stopping once $n$ points have been accepted.
-When used with `sample_grts()` or `sample_sobol()`, this generalizes Balanced Acceptance Sampling (BAS; Robertson et al. 2013)—replacing Halton sequences and random cyclic shifts with scrambled base-4 van der Corput or base-2 Sobol sequences on an exact equal-area ellipsoid.
-When used with `sample_srs()`, it is classic rejection sampling.
+*Intuition: lay the bounding-box sequence over the map like a stencil and keep the points that land inside the polygon.*
 
-Across all three sequences, acceptance sampling has two unique strengths and two limitations:
+Acceptance sampling steps through indices $i = 0, 1, 2, \dots$, maps $(u_i, v_i)$ into the sequence bounding box, and accepts the point when it falls inside the polygon, stopping once $n$ points have been collected.
+With `sample_grts()` or `sample_sobol()`, this generalises Balanced Acceptance Sampling (BAS; Robertson et al. 2013) to scrambled base-4 van der Corput and base-2 Sobol sequences on the ellipsoid; with `sample_srs()`, it reduces to standard uniform rejection sampling.
 
-- **Master sample consistency:** Because acceptance depends only on whether point $i$ of the global box lands inside a polygon, two polygons sampled with the same `seed`, sequence, and `master_bbox` automatically share identical sample locations and `rank` values wherever they overlap.
-- **No geometric distortion on compact shapes:** Points are never moved; every dyadic cell completely inside the polygon retains the exact point count of the raw sequence.
-- **Scan cost and index limits:** If a polygon fills a fraction $f$ of `master_bbox`, a naive scan must test roughly $n / f$ candidates. Furthermore, `sample_sobol()` has a hard ceiling of $2^{32} \approx 4.3 \times 10^9$ indices (set by 32-bit direction vectors), whereas `sample_srs()` and `sample_grts()` reach $2^{53} \approx 9 \times 10^{15}$ indices. To prevent accidental multi-minute hangs, all samplers raise an informative error if the expected number of *evaluated* candidates exceeds $10^9$.
+Across all three sequences, acceptance sampling has two main strengths and one trade-off:
+
+- **Master sample consistency:** Because acceptance depends only on whether point $i$ of `master_bbox` lies inside a polygon, separate calls sharing `seed`, sequence, and `master_bbox` select identical coordinates and `rank` values wherever their polygons overlap.
+- **Zero distortion on interior cells:** Points are never moved, so every dyadic cell lying wholly inside the polygon keeps the exact point count of the underlying sequence.
+- **Rejection cost and index limits:** If a polygon has fill ratio $f$, a sequential scan spans roughly $n / f$ indices. `sample_sobol()` has a hard index limit of $2^{32} \approx 4.3 \times 10^9$, whereas `sample_srs()` and `sample_grts()` support indices up to $2^{53} \approx 9.0 \times 10^{15}$.
+All three samplers also enforce a runtime guard of $10^9$ *evaluated* candidates so a tiny fill ratio fails fast with an actionable message rather than hanging.
 
 #### Fast acceptance sampling for small polygons: the GRTS index plan {#sec-index-plan}
 
-For `sample_srs()` and `sample_sobol()`, there is no way to know where index $i$ lands without evaluating $i$, so acceptance sampling must check every index $0, 1, 2, \dots$ in turn.
-`sample_grts()` has a special algebraic shortcut—the **index plan**—that lets it skip almost the entire sequence when a polygon occupies only a tiny corner of a large `master_bbox`.
+`sample_srs()` has no predictable spatial structure, and `sample_sobol()` does not exploit a periodic residue structure across its binary generator matrix, so both evaluate every index $i = 0, 1, 2, \dots$ sequentially.
+`sample_grts()`, by contrast, precomputes an **index plan** that skips indices whose quadtree branch misses the polygon's bounding box.
 
-Recall from @sec-grts-steps that in GRTS, the $k$ coarsest quadtree digits depend *only* on the $k$ lowest base-4 digits of the index $i$—that is, on the remainder $r = i \bmod 4^k$.
-Every index of the form $i = p \cdot 4^k + r$ (for pass $p = 0, 1, 2, \dots$) lands in the *exact same* $2^{-k} \times 2^{-k}$ cell of the unit square!
+Because the $k$ coarsest quadtree levels in GRTS depend only on $r = i \bmod 4^k$ (@sec-grts-steps), only a fraction of remainders modulo $4^k$ can fall inside a small polygon's bounding box.
+Walking the scrambled digit tree top-down before scanning identifies those remainders and visits only matching indices $i = p \cdot 4^k + r$ in ascending order.
+The accepted points, their `rank` values, and the virtual scan attribute `indices_scanned` (`max(rank) + 1`) are identical to a full scan from $i = 0$, preserving master-sample consistency while reducing the number of evaluated candidates roughly in proportion to the polygon's bounding-box share.
 
-Before scanning begins, `sample_grts()` walks its scrambled digit tree top-down (up to depth $k \le 26$) and discards every branch whose square cell misses the polygon's bounding box.
-What remains is a sorted list of valid remainders $r_1 < r_2 < \dots < r_M \pmod{4^k}$.
-During the scan, `sample_grts()` visits *only* $i = p \cdot 4^k + r_j$ in increasing order:
+::: {.callout-note collapse="true"}
+### Technical detail: how `index_plan` prunes the GRTS digit tree
 
-- **Identical sample and ranks:** Every skipped index was guaranteed to fall outside the polygon's bounding box, so the accepted coordinates, their `rank` values, and the reported virtual scan length `indices_scanned` (`max(rank) + 1`) are **bit-for-bit identical** to scanning every single index from $0$. Master-sample consistency across polygons is completely preserved.
-- **Massive speedup on small polygons:** Sampling $n = 32$ points from a $100\text{ m} \times 100\text{ m}$ field reserve inside a country-wide `master_bbox` (fill ratio $f \approx 10^{-9}$) would require evaluating $\sim 3 \times 10^{10}$ indices with Sobol (exceeding its $2^{32}$ limit) or SRS (tripping the $10^9$ runtime guard). With `sample_grts()`, the index plan prunes the empty country away in milliseconds and evaluates only a few dozen candidate points while seamlessly assigning exact ranks up into the billions.
+Before scanning, `GrtsSeq::index_plan()` expands the scrambled base-4 tree breadth-first up to level $k \le 26$ ($4^{26} = 2^{52}$), keeping only child nodes whose $2^{-k} \times 2^{-k}$ unit-square cell intersects the polygon's padded bounding box, and stopping earlier once the frontier exceeds $2^{18}$ residues or pruning yields diminishing returns (`fraction >= 0.9 * prev_fraction` beyond 64 active cells).
+The runtime cost guard ($10^9$ evaluations) is checked against `expected_scan * plan.fraction`—the expected number of *evaluated* candidates—while `attr(sample, "indices_scanned")` still records the full virtual index span `last_index + 1`.
+:::
 
 ### Warp (`algorithm = "warp"`) {#sec-alg-warp}
 
-When a polygon is long, thin, diagonal, or fragmented (such as a river corridor, coastline, or road buffer), acceptance sampling rejects most candidates and slices obliquely across the sequence's elementary rectangles (@sec-awkward).
-`"warp"` eliminates rejection altogether: it takes the first $n$ sequence points $(u_i, v_i)$ ($i = 0, \dots, n - 1$) and *continuously deforms* the bounding box onto the polygon so that every point lands inside with equal probability per unit area.
+*Intuition: treat the unit square as a rubber sheet and shrink it smoothly along $u$ and $v$ so its area matches the polygon without discarding any points.*
 
-At each node of the exact-area quadtree (@sec-quadtree), `"warp"` splits the cell in two steps (a hierarchical 2D Rosenblatt transform; Rosenblatt 1952):
+`"warp"` evaluates only the first $n$ indices ($i = 0, \dots, n - 1$) and pushes each 2D coordinate pair $(u_i, v_i)$ down the exact-area quadtree (@sec-quadtree) via a hierarchical 2D Rosenblatt transformation (Rosenblatt 1952):
 
-1. **Horizontal split using $u$:** Sum the clipped polygon area in the left half ($A_{\text{left}}$) and right half ($A_{\text{right}}$) of the cell, and let $p_u = A_{\text{left}} / (A_{\text{left}} + A_{\text{right}})$. If $u < p_u$, send the point to the left half and rescale $u \leftarrow u / p_u$; otherwise send it to the right half and rescale $u \leftarrow (u - p_u) / (1 - p_u)$. (An empty half has $p_u = 0$ or $1$ and can never be chosen.)
-2. **Vertical split using $v$:** Inside the chosen left or right half, compare the bottom and top polygon areas ($A_{\text{bottom}}$, $A_{\text{top}}$) with $p_v = A_{\text{bottom}} / (A_{\text{bottom}} + A_{\text{top}})$, pick bottom or top using $v$, and rescale $v$ in the exact same way.
+1. **Horizontal split with $u$:** Compare the clipped polygon areas in the left and right halves of the current cell, $p_u = A_{\text{left}} / (A_{\text{left}} + A_{\text{right}})$.
+Send the point left if $u < p_u$ (rescaling $u \leftarrow u / p_u$) and right otherwise (rescaling $u \leftarrow (u - p_u) / (1 - p_u)$).
+2. **Conditional vertical split with $v$:** Within the chosen horizontal half, compute the bottom area share $p_v = A_{\text{bottom}} / (A_{\text{bottom}} + A_{\text{top}})$, choose bottom or top using $v$, and rescale $v$ analogously.
 
-This pair of splits repeats down to `depth = 28`.
-When the polygon fills the entire bounding box, every split from `depth = 1`
-downward is $50/50$ ($p_u = p_v = 1/2$), so `"warp"` is the exact identity map.
-For a general polygon, the coarse splits near the top of the tree typically
-cut across the polygon boundary ($p_u \neq 1/2$ or $p_v \neq 1/2$), shifting and
-stretching the coordinates so that points from empty parts of the box are pulled
-into the polygon.
-Once the recursion reaches a deeper quadtree cell $C$ that lies **completely
-inside** the polygon, however, all *subsequent* splits inside $C$ are $50/50$:
-no further deformation happens below that level.
-Each full interior cell therefore receives an axis-aligned rectangular slice of
-the original $(u, v)$ point set, scaled linearly onto $C$ without folding or
-axis-mixing.
-Although non-dyadic splits higher up the tree mean the exact one-point-per-cell
-$(0, m, 2)$-net guarantee no longer holds strictly, the low-discrepancy spread
-and 2D axis ordering of the sequence are smoothly preserved throughout the
-interior.
+Repeating this down to `depth = 28` maps $[0, 1)^2$ onto the polygon with uniform density per unit surface area and zero point rejection.
+When the polygon fills the entire bounding box, every split from `depth = 0` downward has $p_u = p_v = 1/2$, so `"warp"` reduces to the identity map.
+For an irregular polygon, boundary-crossing splits near the top of the tree have $p_u \neq 1/2$ or $p_v \neq 1/2$, shifting and stretching coordinates to pull points from empty regions into the polygon.
+Once recursion enters a deeper cell $C$ that lies *completely inside* the polygon, all subsequent splits below $C$ are $50/50$: no further distortion occurs inside $C$, which therefore receives an axis-aligned rectangular slice of $(u, v)$ scaled linearly onto $C$.
+While non-dyadic splits higher in the tree mean exact one-point-per-cell $(0, m, 2)$-net counts no longer hold globally, local 2D axis ordering and low-discrepancy spread are preserved smoothly.
 
 ### Exact routing (`algorithm = "routing"`) {#sec-alg-routing}
 
-`"routing"` also achieves zero rejection on the first $n$ indices ($i = 0, \dots, n - 1$) using the same exact-area quadtree, except it collapses the 2D point $(u_i, v_i)$ into a **single 1D number** $w_i \in [0, 1)$ *before* entering the tree:
+*Intuition: unroll the surface area of the polygon along a single 1D space-filling curve and place points at their fractional positions along that line.*
 
-1. **1D Morton interleave:** Interleave the 32 binary bits of $u_i$ and $v_i$ into a 64-bit Morton code (`m64`), and take the top 53 bits as a uniform fraction $w_i \in [0, 1)$ of the polygon's total area $A_{\text{total}}$, giving a target cumulative area $w_i \cdot A_{\text{total}}$.
-2. **Area-CDF routing:** At each quadtree node, compute the clipped polygon areas $[A_0, A_1, A_2, A_3]$ of the four quadrants in fixed Morton order (SW, SE, NW, NE). Route each point into the quadrant whose cumulative area bracket contains its target offset, subtract the preceding quadrants' areas from the offset, and recurse down to `depth = 28`.
+`"routing"` also evaluates only indices $i = 0, \dots, n - 1$ with zero rejection, folding $(u_i, v_i)$ into a single 1D fraction $w_i \in [0, 1)$ *before* descending the exact-area quadtree:
 
-How `"routing"` relates to the three sequences is illuminating:
+1. **1D Morton interleave:** Interleave the 32 bits of $u_i$ and $v_i$ into a 64-bit Morton word (`u_bit` in even positions, `v_bit` in odd positions), take the top 53 bits as $w_i \in [0, 1)$, and set target cumulative area $w_i \cdot A_{\text{total}}$.
+2. **Area-CDF routing:** At each quadtree cell, evaluate the four clipped quadrant areas $[A_0, A_1, A_2, A_3]$ in fixed Morton order (SW, SE, NW, NE), send the point to the quadrant bracket containing its area offset, subtract preceding quadrant areas, and recurse to `depth = 28`.
 
-- **With `sample_grts()`**, interleaving the bits of $(u_i, v_i)$ reconstructs the exact 1D scrambled base-4 GRTS address string! Routing that 1D address through the cumulative clipped polygon area is therefore the **exact continuous limit of classical GRTS**: it orders the polygon's surface area along one 1D Morton curve and picks points according to the reverse-hierarchical GRTS sequence, with zero grid discretisation.
-- **With `sample_sobol()`**, interleaving $(u_i, v_i)$ folds a 2D $(0, 2)$-net onto a 1D Morton curve. While every equal-area chunk *along the 1D curve* remains stratified, folding 2D into 1D breaks Sobol's horizontal and vertical strip stratification whenever empty space outside the polygon shifts cumulative area offsets along the curve.
-- **With `sample_srs()`**, interleaving two independent uniform 32-bit integers yields one independent uniform 64-bit integer, drawing $n$ exact i.i.d. uniform points over the polygon in one top-down pass with zero rejection.
+The effect of `"routing"` depends on the sequence:
+
+- **With `sample_grts()`**, Morton-interleaving $(u_i, v_i)$ reconstructs the scrambled 1D base-4 digit string (`GrtsSeq::code(i)`).
+Routing that 1D value through the polygon's cumulative area provides a **continuous analogue of classical GRTS**.
+On a full rectangle it matches the GRTS address tree exactly; on an irregular polygon it differs slightly from grid-based GRTS because empty space receives zero width inside a fixed quadrant traversal order (`SW, SE, NW, NE`), whereas discrete GRTS permutes and skips empty grid cells directly.
+- **With `sample_sobol()`**, folding $(u_i, v_i)$ onto a 1D Morton curve preserves balance along equal-area segments of the 1D curve, at the cost of breaking 2D strip stratification whenever empty quadrants shift cumulative area along the curve.
+- **With `sample_srs()`**, interleaving two independent uniform 32-bit words yields an independent uniform 53-bit fraction $w_i$, producing an exact i.i.d. uniform area sample in one pass.
 
 ### Warp versus routing: how far do points move? {#sec-displacement}
 
-On a polygon that completely fills an axis-aligned bounding box, all three algorithms (`"acceptance sampling"`, `"warp"`, and `"routing"`) return the **exact same sample** (up to the sub-centimetre leaf resolution of depth 28).
-Once the polygon fills only *part* of the box, `"warp"` and `"routing"` move every point $(u_i, v_i)$ from its raw position in the bounding box to a final location $(u_i', v_i')$ inside the polygon—and they do not move them the same distance.
+On a full axis-aligned bounding box, `"acceptance sampling"`, `"warp"`, and `"routing"` produce the same sample (up to the $2^{-28}$ leaf centroid).
+When a polygon fills only part of the box, `"warp"` and `"routing"` displace each raw point $(u_i, v_i)$ to a mapped point $(u_i', v_i')$ inside the polygon.
+(For `sample_srs()`, displacement from raw $(u_i, v_i)$ has no design interpretation because both input and output are unstructured i.i.d. draws, so we focus on `sample_grts()` and `sample_sobol()`.)
 
-`"warp"` adjusts $u$ and $v$ gradually via 2D marginal and conditional area shares, keeping points close to their original $(u, v)$ neighbourhood.
-`"routing"` maps each point's 1D Morton position $w_i$ onto cumulative polygon area: whenever an entire quadrant of the bounding box is empty, cumulative area jumps across the gap along the Z-curve, often teleporting a point from one part of the bounding box to a completely different branch of the polygon.
-
-@tbl-displacement and @fig-displacement measure this displacement on a diagonal strip of width $w = 0.2$ across the unit square (covering $36\%$ of the box).
-For each sequence ($n = 64$, averaged over 100 seeds in the table, and plotted for `seed = 42` with $n = 32$ in the figure), we measure the Euclidean distance $\sqrt{(u_i' - u_i)^2 + (v_i' - v_i)^2}$ in the unit square between each raw sequence point and its mapped location inside the polygon.
+@tbl-displacement and @fig-displacement measure Euclidean displacement $\sqrt{(u_i' - u_i)^2 + (v_i' - v_i)^2}$ on a diagonal strip of width $w = 0.2$ across the unit square (fill ratio $0.36$, $n = 64$, averaged over 50 seeds).
 
 ```{r}
 #| label: tbl-displacement
 #| tbl-cap: "Displacement distance in the unit square [0, 1)^2 from the raw
-#|  sequence coordinate (u, v) to the final sample location (u', v') inside a
-#|  diagonal strip of width w = 0.2 (fill ratio 0.36), for n = 64 across 100
-#|  seeds. Warp reduces mean and maximum displacement by roughly 20% compared
-#|  to 1D routing and keeps movement almost purely vertical (preserving u)."
+#|  sequence coordinate (u, v) to the mapped sample location (u', v') inside a
+#|  diagonal strip of width w = 0.2 (fill ratio 0.36), for n = 64 across 50
+#|  seeds."
 
-make_strip_disp_wkb <- function(w) {
+make_strip_wkb <- function(w) {
   coords <- matrix(
     c(0, 0,  w, 0,  1, 1 - w,  1, 1,  1 - w, 1,  0, w,  0, 0),
     ncol = 2, byrow = TRUE
@@ -1009,7 +1032,7 @@ make_strip_disp_wkb <- function(w) {
 }
 
 w_disp <- 0.2
-strip_disp_wkb <- make_strip_disp_wkb(w_disp)
+strip_disp_wkb <- make_strip_wkb(w_disp)
 
 mapped_uv <- function(sampler, alg, n, seed) {
   s <- sampler(
@@ -1023,29 +1046,48 @@ mapped_uv <- function(sampler, alg, n, seed) {
 }
 
 disp_combos <- list(
-  list(seq = "SRS",   fn = sample_srs,   algs = c("routing")),
   list(seq = "GRTS",  fn = sample_grts,  algs = c("warp", "routing")),
   list(seq = "Sobol", fn = sample_sobol, algs = c("warp", "routing"))
 )
 
 disp_stats <- do.call(rbind, lapply(disp_combos, function(cb) {
   do.call(rbind, lapply(cb$algs, function(alg) {
-    dists <- unlist(lapply(1:100, function(sd) {
+    res <- lapply(1:50, function(sd) {
       raw <- unit_sample(cb$fn, n = 64, seed = sd)
       out <- mapped_uv(cb$fn, alg = alg, n = 64, seed = sd)
-      sqrt((out$u_out - raw$u)^2 + (out$v_out - raw$v)^2)
-    }))
+      du <- abs(out$u_out - raw$u)
+      dv <- abs(out$v_out - raw$v)
+      list(d = sqrt(du^2 + dv^2), du = du, dv = dv)
+    })
+    dists <- unlist(lapply(res, `[[`, "d"))
+    dus   <- unlist(lapply(res, `[[`, "du"))
+    dvs   <- unlist(lapply(res, `[[`, "dv"))
     data.frame(
       Sequence = cb$seq,
       Algorithm = alg,
-      `Mean displacement` = mean(dists),
-      `Median displacement` = median(dists),
+      `Mean |u' - u|` = mean(dus),
+      `Mean |v' - v|` = mean(dvs),
+      `Mean distance` = mean(dists),
       `90th percentile` = unname(quantile(dists, 0.90)),
-      `Max displacement` = max(dists),
+      `Max distance` = max(dists),
       check.names = FALSE
     )
   }))
 }))
+
+sobol_warp_mean  <- disp_stats$`Mean distance`[
+  disp_stats$Sequence == "Sobol" & disp_stats$Algorithm == "warp"
+]
+sobol_route_mean <- disp_stats$`Mean distance`[
+  disp_stats$Sequence == "Sobol" & disp_stats$Algorithm == "routing"
+]
+sobol_warp_du    <- disp_stats$`Mean |u' - u|`[
+  disp_stats$Sequence == "Sobol" & disp_stats$Algorithm == "warp"
+]
+sobol_route_du <- disp_stats$`Mean |u' - u|`[
+  disp_stats$Sequence == "Sobol" & disp_stats$Algorithm == "routing"
+]
+disp_red_pct     <- round(100 * (1 - sobol_warp_mean / sobol_route_mean))
 
 knitr::kable(disp_stats, digits = 3)
 ```
@@ -1054,12 +1096,16 @@ knitr::kable(disp_stats, digits = 3)
 #| label: fig-displacement
 #| fig-cap: "Displacement vectors from raw unit-square points (grey dots) to
 #|  mapped polygon points (blue dots) for n = 32 (seed 42) on a diagonal
-#|  strip (w = 0.2). Because warp splits horizontally in u first and
-#|  vertically in v second, arrows move almost straight up or down without
-#|  crossing, preserving horizontal stratification; 1D routing scrambles both
-#|  axes across empty quadrants along the Morton curve."
+#|  strip (w = 0.2). On this strip, whose vertical cross-section has nearly
+#|  constant area across u, warp moves points almost vertically into the strip
+#|  without crossing paths, whereas 1D routing shifts points across quadrants
+#|  along the Morton curve."
+#| fig-alt: "Four square panels (GRTS/warp, GRTS/routing, Sobol/warp,
+#|  Sobol/routing) showing arrows from raw points in the unit square into a
+#|  diagonal strip: warp arrows point nearly straight up or down without
+#|  crossing, while routing arrows cross diagonally and horizontally."
 #| fig-width: 10
-#| fig-height: 5.2
+#| fig-height: 3.1
 #| out-width: "100%"
 #| fig-align: "center"
 
@@ -1104,33 +1150,50 @@ ggplot(arrows_df) +
   theme(strip.text = element_text(size = 10, face = "bold"))
 ```
 
-On this diagonal strip, `"warp"` reduces overall displacement distance by
-about 20% relative to `"routing"`, and—more importantly—confines almost all
-movement to the conditional vertical step ($v$) without crossing paths in $u$,
-preserving horizontal strip balance far better than 1D routing
-(@tbl-alg-summary).
+On this diagonal strip, `"warp"` reduces mean Euclidean displacement by `r disp_red_pct`% compared to `"routing"` (`r sprintf("%.3f", sobol_warp_mean)` versus `r sprintf("%.3f", sobol_route_mean)` for Sobol).
+More revealing is *how* points move: because this diagonal strip has a nearly uniform marginal area distribution along $u$ (except near the two clipped corners), `"warp"` barely shifts $u$ (`Mean |u' - u|` = `r sprintf("%.3f", sobol_warp_du)` vs. `r sprintf("%.3f", sobol_route_du)` for `"routing"`) and absorbs the empty NW and SE corners through vertical moves in $v$.
+For polygons whose width varies strongly along $u$, `"warp"` shifts $u$ as well, while always preserving left-to-right marginal order ($u_1 < u_2 \implies u_1' \le u_2'$) and conditional vertical order within every quadtree column.
 
-| Algorithm | Rejection | Master sample across polygons? | What remains of `@sec-balance`? |
-|:--|:--|:--|:--|
-| `"acceptance sampling"` | Yes ($\approx n / \text{fill}$; accelerated by index plan for GRTS) | **Yes** (with shared `master_bbox` and `seed`) | Exact inside interior cells; degrades on thin non-compact shapes whose area approaches $1/n$ of the box |
-| `"warp"` | Zero (evaluates indices $0 \dots n-1$) | No (depends on polygon areas) | Exact identity only on a full box; maps axis-aligned rectangles linearly onto full interior cells without further distortion (low 2D displacement) |
-| `"routing"` | Zero (evaluates indices $0 \dots n-1$) | No (depends on polygon areas) | Exact 1D balance along the Morton curve (continuous GRTS); larger 2D displacement across empty quadrants |
+### Extending a sample and replacing inaccessible sites {#sec-oversample}
+
+All combinations in `sbsampling` are **prefix stable** on a fixed polygon: calling the same function with the same `seed`, `wkb`, `master_bbox`, and `algorithm` for $n_{\text{total}} = n + n_{\text{extra}}$ returns a `data.frame` whose first $n$ rows are identical to the $n$-row call, ordered by ascending `rank`.
+
+To prepare replacement ("oversample") sites for field crews:
+
+1. Draw `pts <- sample_sobol(wkb, n = n + n_extra, seed = s, algorithm = "warp")` (or any other sequence/algorithm combination) in advance, or re-run with a larger `n` later using the original `seed`.
+2. Use rows `1:n` (the $n$ smallest `rank` values) as the base sample.
+3. Whenever a base site cannot be visited, activate replacement rows `n + 1`, `n + 2`, ... in strictly increasing `rank` order so that the active sample remains a contiguous prefix of the sequence and preserves spatial balance.
+
+Note the scope difference in @tbl-alg-summary: for `"warp"` and `"routing"`, prefix stability holds *for a fixed polygon* (changing the polygon changes its clipped quadrant areas and therefore where index $i$ lands), whereas for `"acceptance sampling"` with a shared `master_bbox` it also holds *across different polygons*.
+
+| Algorithm | Rejection | Prefix stable? | Master sample across polygons? | Effect on `@sec-balance` guarantees |
+|:--|:--|:--|:--|:--|
+| `"acceptance sampling"` | Yes ($\approx n / \text{fill}$ virtual scan; pruned by index plan for GRTS) | Yes (per polygon and across polygons sharing `master_bbox`) | **Yes** (with shared `master_bbox` and `seed`) | Exact inside interior cells; degrades on thin non-compact shapes whose area approaches $1/n$ of the box |
+| `"warp"` | Zero (indices $0 \dots n-1$) | Yes (per polygon) | No (depends on polygon areas) | Identity on a full box; maps axis-aligned rectangles linearly onto full interior cells, preserving 2D marginal/conditional order |
+| `"routing"` | Zero (indices $0 \dots n-1$) | Yes (per polygon) | No (depends on polygon areas) | Continuous analogue of 1D GRTS balance along the Morton curve; shifts both axes across empty quadrants |
 
 : Comparison of the three fitting algorithms across sequences. {#tbl-alg-summary}
 
+**In short:** Use `"acceptance sampling"` when you need a master sample or have a compact polygon (with GRTS's index plan handling tiny polygons inside large master boxes), `"warp"` when you want zero rejection with minimal 2D distortion, and `"routing"` when you want a continuous 1D Morton-curve analogue of GRTS (or fast i.i.d. routing for SRS).
+
 ## Cost versus balance for awkward domains {#sec-awkward}
 
-<!-- TODO (draft 2): add the sequence (SRS, GRTS, Sobol) as a dimension of both tables, an SRS reference row for the energy distance, and the number of evaluated candidates next to `indices_scanned`. -->
+We now compare all three sequences under two geometric stress tests inside a unit-square `master_bbox = c(0, 0, 1, 1)`, measuring spatial balance with the **energy distance** (`sbsampling::energy_balance()`, Grafström and Prentius 2026), where values closer to 0 indicate a more even spread across the domain.
 
-@tbl-fill-ratio illustrates the computational cost of `"acceptance sampling"` when a polygon occupies an increasingly tiny share of a `master_bbox`.
-Because the polygon here is a compact square, computation time (for a plain scan without an index plan, as in `sample_sobol()`) is the *only* price paid: the accepted points remain just as spatially balanced—measured by the energy distance statistic (Grafström and Prentius 2026), where values near 0 indicate even spread—as on the full unit square.
+### Shrinking compact square: scan cost without balance loss
+
+@tbl-fill-ratio shrinks a square polygon in powers of 4 inside the unit-square `master_bbox` ($n = 32$, `"acceptance sampling"`).
+Because the polygon remains a compact aligned square at every step, neither GRTS nor Sobol loses spatial balance relative to SRS as the fill ratio drops.
+What differs is computational reach: `sample_sobol()` and `sample_srs()` must evaluate every index up to `indices_scanned`, whereas `sample_grts()` uses its index plan (@sec-index-plan) to keep runtime nearly flat even at fill ratio $4^{-7} \approx 6.1 \times 10^{-5}$ (and well beyond Sobol's $2^{32}$ index ceiling).
 
 ```{r}
 #| label: tbl-fill-ratio
-#| tbl-cap: "For an increasingly smaller square polygon inside a master bounding
-#|  box (unit square), scan cost increases for Sobol acceptance sampling while
-#|  spatial balance stays flat and well spread (n = 32; energy distance close
-#|  to 0)."
+#| tbl-cap: "Acceptance sampling of an increasingly smaller square inside a
+#|  unit-square master_bbox (n = 32, seed 123151). Energy distance (ED; rescaled
+#|  to the unit square) stays low for both GRTS and Sobol compared to SRS,
+#|  while the GRTS index plan keeps elapsed time near zero at small fill
+#|  ratios."
+
 make_square_wkb <- function(u0, v0, side) {
   poly <- st_polygon(list(matrix(
     c(u0, v0, u0 + side, v0, u0 + side, v0 + side, u0, v0 + side, u0, v0),
@@ -1140,280 +1203,421 @@ make_square_wkb <- function(u0, v0, side) {
 }
 
 master <- c(0, 0, 1, 1)
-ref_unit <- energy_reference(make_square_wkb(0, 0, 1))
+ref_unit <- energy_reference(make_square_wkb(0, 0, 1), m = 2^12)
 
-# Shrinking square (area divided by 4 each step): scan cost explodes,
-# ED stays flat
-sq_bench <- do.call(rbind, lapply(0:7, function(k) {
+sq_bench <- do.call(rbind, lapply(c(0, 2, 4, 6, 8), function(k) {
   side <- 0.5^k
-  u0 <- 0
-  v0 <- 0
-  wkb <- make_square_wkb(u0, v0, side)
-  time <- bench::mark(
-    s_acc <- sample_sobol(
-      wkb, n = 32, seed = 123151, master_bbox = master,
-      algorithm = "acceptance sampling"
-    ),
-    iterations = 1
-  )
-  # rescale points so reference can be reused
-  pts <- data.frame(
-    lon = (s_acc$lon - u0) / side,
-    lat = (s_acc$lat - v0) / side
-  )
+  wkb <- make_square_wkb(0, 0, side)
+
+  run_one <- function(fn) {
+    b <- bench::mark(
+      s <- fn(
+        wkb, n = 32, seed = 123151, master_bbox = master,
+        algorithm = "acceptance sampling"
+      ),
+      iterations = 1, memory = FALSE
+    )
+
+    pts <- data.frame(lon = s$lon / side, lat = s$lat / side)
+    list(
+      scanned = attr(s, "indices_scanned"),
+      ed = energy_balance(pts, ref_unit),
+      time = b$median
+    )
+  }
+
+  r_srs   <- run_one(sample_srs)
+  r_grts  <- run_one(sample_grts)
+  r_sobol <- run_one(sample_sobol)
+
   data.frame(
     step = k,
     fill_ratio = side^2,
-    indices_scanned = attr(s_acc, "indices_scanned"),
-    norm_energy_dist = energy_balance(pts, ref_unit),
-    time = time$median
+    `scanned (Sobol)` = r_sobol$scanned,
+    `ED (SRS)` = r_srs$ed,
+    `ED (GRTS)` = r_grts$ed,
+    `ED (Sobol)` = r_sobol$ed,
+    `time (GRTS)` = r_grts$time,
+    `time (Sobol)` = r_sobol$time,
+    check.names = FALSE
   )
 }))
 
-knitr::kable(sq_bench, digits = 4)
+knitr::kable(sq_bench, digits = c(0, 5, 0, 3, 3, 3))
 ```
 
-@tbl-diagonal-strip shows what changes when the domain is *not* compact: a thin diagonal strip cutting across the unit square at shrinking widths $w$.
-As the strip narrows, `"acceptance sampling"` pays twice: it scans many more candidates *and* loses spatial balance (its energy distance rises).
-Why? At $n = 64$, the first 64 points of a $(0, 2)$-net place one candidate in every dyadic rectangle of area $1/64$.
-Once the diagonal strip's area drops to $1/64$ or less, the acceptance scan must reach across multiple blocks of 64 candidates, clipping oblique corners of many separate dyadic cells and catching points almost haphazardly.
-`"warp"` and `"routing"` avoid both penalties—scanning only 64 points and keeping energy distance low—at the cost of giving up master-sample overlap across different polygon widths (`shared_with_largest_w = 0`).
+### Narrowing diagonal strip: non-compact domain
+
+@tbl-diagonal-strip tracks scan cost, spatial balance (averaged over 25 seeds to smooth out single-seed noise), and master-sample point overlap on a thin diagonal strip across three shrinking widths ($n = 64$, fill ratios $\approx 1/32, 1/64, 1/128$).
+
+At $n = 64 = 2^6$, one block of a $(0, 2)$-net or $8 \times 8$ GRTS grid places one candidate in every cell of area $1/64$.
+Once a diagonal strip narrows to area $1/64$ or smaller, `"acceptance sampling"` must scan across multiple blocks of 64 indices, slicing obliquely through many separate cells; its energy distance rises toward the SRS baseline, while still preserving exact point overlap (`shared`) with wider enclosing strips.
+`"warp"` and `"routing"` avoid rejection completely (`scanned = 64`) and keep energy distance well below SRS for both GRTS and Sobol, trading away cross-polygon master-sample overlap (`shared = 0`).
 
 ```{r}
 #| label: tbl-diagonal-strip
-#| tbl-cap: "Scan cost, spatial balance (energy distance), and nested sample
-#|  overlap for a diagonal strip inside the unit square across shrinking widths
-#|  w (n = 64, Sobol sequence). Acceptance sampling suffers rising scan cost
-#|  and degrading spatial balance as w narrows, while preserving shared points
-#|  with the widest strip. Warp and routing evaluate zero rejected points and
-#|  stay well balanced, at the expense of master-sample overlap."
+#| tbl-cap: "Comparison across sequences and algorithms on a narrowing diagonal
+#|  strip inside the unit square (n = 64, mean energy distance over 25 seeds;
+#|  shared = points shared with the widest strip on seed 12561)."
 
-# Thin diagonal strip (non-compact domain) across shrinking widths w
-make_strip_wkb <- function(w) {
-  coords <- matrix(
-    c(0, 0,  w, 0,  1, 1 - w,  1, 1,  1 - w, 1,  0, w,  0, 0),
-    ncol = 2, byrow = TRUE
-  )
-  st_as_binary(st_sfc(st_polygon(list(coords)), crs = 4326), EWKB = FALSE)[[1]]
-}
-
-n <- 2^6
-pivotal_area <- 1 / n
+n_strip <- 2^6
+pivotal_area <- 1 / n_strip
 pivotal_w <- 1 - sqrt(1 - pivotal_area)
 ws <- pivotal_w * c(2, 1, 1 / 2)
-algorithms <- c("acceptance sampling", "warp", "routing")
 
-# Pre-compute reference samples for the widest overlapping strip
-wkb_ref_strip <- make_strip_wkb(ws[1])
-ref_samples <- setNames(
-  lapply(algorithms, function(alg) {
-    sample_sobol(
-      wkb_ref_strip, n = n, seed = 12561,
-      master_bbox = master, algorithm = alg
-    )
-  }),
-  algorithms
+strip_combos <- list(
+  list(seq = "SRS",   fn = sample_srs,   alg = "acceptance sampling"),
+  list(seq = "SRS",   fn = sample_srs,   alg = "routing"),
+  list(seq = "GRTS",  fn = sample_grts,  alg = "acceptance sampling"),
+  list(seq = "GRTS",  fn = sample_grts,  alg = "warp"),
+  list(seq = "GRTS",  fn = sample_grts,  alg = "routing"),
+  list(seq = "Sobol", fn = sample_sobol, alg = "acceptance sampling"),
+  list(seq = "Sobol", fn = sample_sobol, alg = "warp"),
+  list(seq = "Sobol", fn = sample_sobol, alg = "routing")
 )
 
-strip_bench <- do.call(rbind, lapply(ws, function(w) {
-  wkb_strip <- make_strip_wkb(w)
-  ref_pts <- energy_reference(wkb_strip)
+wkb_widest <- make_strip_wkb(ws[1])
+widest_refs <- lapply(strip_combos, function(cb) {
+  cb$fn(
+    wkb_widest, n = n_strip, seed = 12561,
+    master_bbox = master, algorithm = cb$alg
+  )
+})
 
-  do.call(rbind, lapply(algorithms, function(alg) {
-    time <- bench::mark(
-      s <- sample_sobol(
-        wkb_strip, n = n, seed = 12561,
-        master_bbox = master, algorithm = alg
-      ),
-      iterations = 1
+strip_bench <- do.call(rbind, lapply(ws, function(w) {
+  wkb_s <- make_strip_wkb(w)
+  ref_pts <- energy_reference(wkb_s, m = 2^12)
+
+  do.call(rbind, lapply(seq_along(strip_combos), function(idx) {
+    cb <- strip_combos[[idx]]
+    s0 <- cb$fn(
+      wkb_s, n = n_strip, seed = 12561,
+      master_bbox = master, algorithm = cb$alg
     )
-    # Count exact coordinate matches with the widest strip sample
-    s_ref <- ref_samples[[alg]]
+    s_wide <- widest_refs[[idx]]
     n_shared <- sum(
-      paste(s$lon, s$lat) %in% paste(s_ref$lon, s_ref$lat)
+      paste(s0$lon, s0$lat) %in% paste(s_wide$lon, s_wide$lat)
     )
+    mean_ed <- mean(vapply(1:25, function(sd) {
+      s <- cb$fn(
+        wkb_s, n = n_strip, seed = 12500 + sd,
+        master_bbox = master, algorithm = cb$alg
+      )
+      energy_balance(data.frame(lon = s$lon, lat = s$lat), ref_pts)
+    }, numeric(1)))
 
     data.frame(
-      w = w,
-      fill_ratio = 2 * w - w^2,
-      algorithm = alg,
-      indices_scanned = attr(s, "indices_scanned"),
-      energy_dist = energy_balance(
-        data.frame(lon = s$lon, lat = s$lat), ref_pts
-      ),
-      shared_with_largest_w = n_shared,
-      time = time$median
+      fill_ratio = round(2 * w - w^2, 4),
+      Sequence = cb$seq,
+      Algorithm = cb$alg,
+      scanned = attr(s0, "indices_scanned"),
+      `Mean ED` = mean_ed,
+      shared = n_shared,
+      check.names = FALSE
     )
   }))
 }))
 
-knitr::kable(strip_bench, digits = 4)
+knitr::kable(strip_bench, digits = 3)
 ```
 
-## Efficiency compared to simple random sampling {#sec-efficiency}
+**In short:** Compact sub-domains only increase scan effort under acceptance sampling (which the GRTS index plan largely eliminates) without harming spatial balance.
+Thin, oblique sub-domains degrade acceptance-sampling balance once domain area falls near or below $1/n$ of the bounding box; `"warp"` and `"routing"` maintain strong balance there at zero rejection cost.
 
-<!-- TODO (draft 2): several response surfaces (Gaussian, axis-aligned gradient, rotated gradient, patchy), fitted convergence exponents, and conditional interpretation text. Check the current claim about `sobol / warp` against rmse_results.rds. -->
+## Efficiency and inference compared to simple random sampling {#sec-efficiency}
+
+### Convergence across four response surfaces
+
+Under Simple Random Sampling (SRS), the root mean squared error (RMSE) of the sample mean decays at $O(n^{-1/2})$.
+Spatially balanced designs suppress clustering and cancel smooth spatial variation across strata, achieving faster decay $O(n^{-\alpha})$ with $\alpha > 1/2$.
+Their relative efficiency against SRS therefore grows with $n$ as a power law:
+
+$$
+\text{Efficiency}(n) = \frac{\text{RMSE}_{\text{SRS}}(n)}{\text{RMSE}(n)} \propto \frac{n^{-1/2}}{n^{-\alpha}} = n^{\alpha - 1/2}.
+$$
+
+Because real environmental variables vary in different ways, we evaluate all combinations on a wide diagonal strip ($w = 0.3$, fill ratio $0.51$) across four contrasting test surfaces on $[0, 1]^2$:
+
+1. **Smooth Gaussian:** $f_1(u, v) = \exp\!\big(-((u - 0.4)^2 + (v - 0.5)^2) / (2 \cdot 0.2^2)\big)$, smooth and isotropic.
+2. **Axis-aligned gradient:** $f_2(u, v) = u + 0.15\sin(2\pi u)$, varying purely along the horizontal coordinate $u$ (testing 1D marginal stratification).
+3. **Rotated gradient ($45^\circ$):** $f_3(u, v) = (u + v)/\sqrt{2} + 0.15\sin\!\big(\pi(u + v)\big)$, varying along the strip's diagonal axis.
+4. **Patchy surface:** $f_4(u, v) = \sin^2(4\pi u)\cos^2(4\pi v) + 0.3\exp\!\big(-((u - 0.7)^2 + (v - 0.7)^2)/0.01\big)$, combining local periodic patches with a sharp hotspot.
+
+To ensure the reference mean (`truth`) never introduces an artificial floor at large $n$, each surface's true domain mean is computed from an independent $2^{18}$-point `"warp"` quadrature using a dedicated reference seed (`seed = 999999`) disjoint from all replicate seeds, for sample sizes $n \in \{2^3, \dots, 2^{11}\}$ across 128 replicates.
 
 ```{r}
-#| label: response-surface
+#| label: efficiency-surfaces
 
-## Smooth Gaussian response surface on [0, 1]^2
-mu_u <- 0.4
-mu_v <- 0.5
-sigma <- 0.2
-f_gauss <- function(u, v) {
-  exp(-((u - mu_u)^2 + (v - mu_v)^2) / (2 * sigma^2))
-}
-strip <- make_strip_wkb(w = 0.3)
-ns <- 2^(3:14)
-n_max <- max(ns)
-reps <- 256
+strip_eff <- make_strip_wkb(w = 0.3)
 
-## true mean
-ref <- sample_sobol(strip, n = 2^20, seed = 125, algorithm = "acceptance")
-truth <- mean(f_gauss(ref$lon, ref$lat))
-```
-
-```{r}
-#| label: efficiency
-#| eval: FALSE
-
-## Sampler variants
-variants <- list(
-  `srs / routing` =
-    function(seed) sample_srs(strip, n_max, seed, algorithm = "routing"),
-  `sobol / acceptance` =
-    function(seed) sample_sobol(strip, n_max, seed, algorithm = "acceptance"),
-  `sobol / warp` =
-    function(seed) sample_sobol(strip, n_max, seed, algorithm = "warp"),
-  `sobol / routing` =
-    function(seed) sample_sobol(strip, n_max, seed, algorithm = "routing"),
-  `grts / acceptance` =
-    function(seed) sample_grts(strip, n_max, seed, algorithm = "acceptance"),
-  `grts / warp` =
-    function(seed) sample_grts(strip, n_max, seed, algorithm = "warp"),
-  `grts / routing` =
-    function(seed) sample_grts(strip, n_max, seed, algorithm = "routing")
+surfaces <- list(
+  `1. Smooth Gaussian` = function(u, v) {
+    exp(-((u - 0.4)^2 + (v - 0.5)^2) / (2 * 0.2^2))
+  },
+  `2. Axis-aligned gradient` = function(u, v) {
+    u + 0.15 * sin(2 * pi * u)
+  },
+  `3. Rotated gradient (45 deg)` = function(u, v) {
+    (u + v) / sqrt(2) + 0.15 * sin(pi * (u + v))
+  },
+  `4. Patchy surface` = function(u, v) {
+    sin(4 * pi * u)^2 * cos(4 * pi * v)^2 +
+      0.3 * exp(-((u - 0.7)^2 + (v - 0.7)^2) / 0.01)
+  }
 )
 
-## Run replicates
-run_variant <- function(name) {
-  err_mat <- vapply(seq_len(reps), function(r) {
-    smp <- variants[[name]](r)
-    est <- (cumsum(f_gauss(smp$lon, smp$lat)) / seq_len(n_max))[ns]
-    est - truth
-  }, numeric(length(ns)))
+# High-precision reference quadrature on equal-area domain (independent seed)
+ref_quad <- sample_sobol(strip_eff, n = 2^18, seed = 999999, algorithm = "warp")
+truths <- vapply(
+  surfaces,
+  function(f) mean(f(ref_quad$lon, ref_quad$lat)),
+  numeric(1)
+)
 
-  data.frame(
-    n = ns,
-    variant = name,
-    family = sub(" /.*", "", name),
-    algo = sub(".* / ", "", name),
-    rmse = sqrt(rowMeans(err_mat^2))
+ns_eff <- 2^(3:10)
+n_max_eff <- max(ns_eff)
+reps_eff <- 64
+
+variants_eff <- list(
+  `SRS / routing` =
+    function(sd) sample_srs(strip_eff, n_max_eff, sd, algorithm = "routing"),
+  `Sobol / acceptance` =
+    function(sd) sample_sobol(strip_eff, n_max_eff, sd, algorithm = "acceptan"),
+  `Sobol / warp` =
+    function(sd) sample_sobol(strip_eff, n_max_eff, sd, algorithm = "warp"),
+  `Sobol / routing` =
+    function(sd) sample_sobol(strip_eff, n_max_eff, sd, algorithm = "routing"),
+  `GRTS / acceptance` =
+    function(sd) sample_grts(strip_eff, n_max_eff, sd, algorithm = "acceptanc"),
+  `GRTS / warp` =
+    function(sd) sample_grts(strip_eff, n_max_eff, sd, algorithm = "warp"),
+  `GRTS / routing` =
+    function(sd) sample_grts(strip_eff, n_max_eff, sd, algorithm = "routing")
+)
+
+eff_all <- do.call(rbind, lapply(names(variants_eff), function(vname) {
+  # Draw each replicate sample once and evaluate all 4 surfaces on it
+  err_by_surf <- lapply(
+    surfaces,
+    function(f) matrix(0, nrow = length(ns_eff), ncol = reps_eff)
   )
-}
+  for (r in seq_len(reps_eff)) {
+    smp <- variants_eff[[vname]](r)
+    for (sname in names(surfaces)) {
+      vals <- surfaces[[sname]](smp$lon, smp$lat)
+      est <- (cumsum(vals) / seq_len(n_max_eff))[ns_eff]
+      err_by_surf[[sname]][, r] <- est - truths[[sname]]
+    }
+  }
+  do.call(rbind, lapply(names(surfaces), function(sname) {
+    data.frame(
+      surface = sname,
+      n = ns_eff,
+      variant = vname,
+      family = sub(" /.*", "", vname),
+      algo = sub(".* / ", "", vname),
+      rmse = sqrt(rowMeans(err_by_surf[[sname]]^2))
+    )
+  }))
+}))
 
-results <- do.call(rbind, lapply(names(variants), run_variant))
-srs <- subset(results, variant == "srs / routing", c(n, rmse))
-names(srs)[2] <- "rmse_srs"
-results <- merge(results, srs)
-results$efficiency <- results$rmse_srs / results$rmse
-
-dir.create("inst/extdata", recursive = TRUE, showWarnings = FALSE)
-saveRDS(results, "inst/extdata/rmse_results.rds")
+srs_base <- subset(eff_all, variant == "SRS / routing", c(surface, n, rmse))
+names(srs_base)[3] <- "rmse_srs"
+eff_all <- merge(eff_all, srs_base, by = c("surface", "n"))
+eff_all$efficiency <- eff_all$rmse_srs / eff_all$rmse
 ```
-
-Why do spatially balanced designs become *increasingly* more efficient than Simple Random Sampling (SRS) as the sample size $n$ grows?
-Under SRS, the root mean squared error (RMSE) of the sample mean shrinks at the familiar rate $O(n^{-1/2})$.
-Spatially balanced sequences suppress random clumping and cancel smooth local variation across sub-regions, allowing their RMSE to shrink faster—at rate $O(n^{-\alpha})$ with $\alpha > 1/2$ (approaching $\alpha \approx 1$ on smooth surfaces).
-
-Dividing the SRS error by the balanced sampler's error gives relative efficiency:
-
-$$
-\text{Efficiency}(n) = \frac{\text{RMSE}_{\text{SRS}}(n)}{\text{RMSE}(n)} \propto \frac{n^{-1/2}}{n^{-\alpha}} = n^{\alpha - 1/2},
-$$
-
-which grows with $n$ and plots as an upward-sloping line on log–log axes (@fig-efficiency).
-Combinations that best retain the two-dimensional net structure of the sequence inside the polygon (such as `sobol` paired with `warp`) achieve the steepest slope and the highest precision at large $n$.
 
 ```{r}
 #| label: fig-efficiency
-#| fig-cap: "Smooth Gaussian response surface on a diagonal strip in the unit
-#|  square and relative efficiency (RMSE ratio against SRS) of each sequence
-#|  and algorithm combination."
-#| fig-subcap:
-#|   - "Test response surface"
-#|   - "Relative efficiency vs. sample size"
-#| layout: "[[1, 1.5]]"
-#| fig-width: 4.5
-#| fig-height: 3.4
+#| fig-cap: "Four test response surfaces on the w = 0.3 diagonal strip (top)
+#|  and relative efficiency RMSE_SRS / RMSE versus sample size n on log-log
+#|  axes (bottom, 64 replicates)."
+#| fig-alt: "Top row shows four heatmaps on a diagonal strip (Gaussian,
+#|  horizontal gradient, diagonal gradient, patchy). Bottom row shows log-log
+#|  efficiency curves rising above 1 for all balanced samplers, with Sobol/warp
+#|  highest on the axis-aligned and smooth surfaces."
+#| fig-width: 11
+#| fig-height: 6.4
 #| out-width: "100%"
+#| fig-align: "center"
 
-## Left panel: response surface
-ref$z <- f_gauss(ref$lon, ref$lat)
-p_surf <- ggplot(ref, aes(lon, lat)) +
-  stat_summary_hex(aes(z = z), fun = mean) +
-  scale_fill_viridis_c(limits = c(0, 1)) +
+ref_plot <- sample_sobol(strip_eff, n = 2^13, seed = 4242, algorithm = "warp")
+surf_df <- do.call(rbind, lapply(names(surfaces), function(sname) {
+  data.frame(
+    surface = sname,
+    lon = ref_plot$lon,
+    lat = ref_plot$lat,
+    z = surfaces[[sname]](ref_plot$lon, ref_plot$lat)
+  )
+}))
+
+p_top <- ggplot(surf_df, aes(lon, lat)) +
+  stat_summary_hex(aes(z = z), fun = mean, bins = 24) +
+  scale_fill_viridis_c(guide = "none") +
+  facet_wrap(~surface, nrow = 1) +
   coord_fixed(expand = FALSE) +
-  labs(title = "Test surface", fill = "f(lon, lat)") +
-  theme_minimal()
+  theme_void() +
+  theme(strip.text = element_text(size = 9.5, face = "bold"))
 
-## Right panel: efficiency vs sample size
-rds_path <- system.file("extdata", "rmse_results.rds", package = "sbsampling")
-if (rds_path == "") {
-  rds_path <- "../inst/extdata/rmse_results.rds"
-}
-results <- readRDS(rds_path)
-results <- subset(results, family != "srs")
-p_eff <- ggplot(
-  results,
+p_bot <- ggplot(
+  subset(eff_all, family != "SRS"),
   aes(x = n, y = efficiency, group = variant, colour = family, linetype = algo)
 ) +
-  geom_line(alpha = 0.35, linewidth = 0.9) +
-  geom_hline(yintercept = 1, colour = "grey50") +
-  scale_x_log10(breaks = 2^c(4, 8, 12), labels = expression(2^4, 2^8, 2^12)) +
+  geom_hline(yintercept = 1, colour = "grey60") +
+  geom_line(alpha = 0.85, linewidth = 0.85) +
+  scale_x_log10(breaks = 2^c(4, 7, 10), labels = expression(2^4, 2^7, 2^10)) +
   scale_y_log10() +
+  facet_wrap(~surface, nrow = 1) +
   labs(
-    title    = "Relative efficiency",
-    x        = "Sample size n",
-    y        = expression(RMSE[SRS] / RMSE),
-    colour   = "Family",
+    x = "Sample size n",
+    y = expression(RMSE[SRS] / RMSE),
+    colour = "Sequence",
     linetype = "Algorithm"
   ) +
-  theme_minimal()
+  theme_minimal() +
+  theme(legend.position = "bottom", strip.text = element_blank())
 
-p_surf
-p_eff
+p_top / p_bot + plot_layout(heights = c(1, 1.35))
 ```
+
+@tbl-exponents reports the empirical RMSE convergence exponent $\hat{\alpha}$ fitted by log–log regression ($\log \text{RMSE} = c - \hat{\alpha}\log n$ over $n = 2^4 \dots 2^{10}$), where SRS has theoretical exponent $\alpha = 0.50$.
+
+```{r}
+#| label: tbl-exponents
+#| tbl-cap: "Empirical RMSE convergence exponents alpha (where RMSE ~ n^-alpha;
+#|  SRS benchmark is 0.50) fitted over n = 16 to 1024 across the four surfaces."
+
+fit_sub <- subset(eff_all, n >= 16)
+variants_ord <- names(variants_eff)
+surfs_ord <- names(surfaces)
+
+exp_mat <- sapply(surfs_ord, function(sname) {
+  vapply(variants_ord, function(vname) {
+    d <- subset(fit_sub, surface == sname & variant == vname)
+    -coef(lm(log(rmse) ~ log(n), data = d))[["log(n)"]]
+  }, numeric(1))
+})
+
+sobol_warp_ax <- exp_mat["Sobol / warp", "2. Axis-aligned gradient"]
+grts_warp_ax  <- exp_mat["GRTS / warp", "2. Axis-aligned gradient"]
+
+knitr::kable(exp_mat, digits = 2)
+```
+
+```{r}
+#| label: fmt-helper
+#| include: false
+fmt <- function(x) sprintf("%.2f", x)
+fmt_range <- function(x) paste0(fmt(min(x)), "\\text{--}", fmt(max(x)))
+
+bal_rows <- setdiff(rownames(exp_mat), "SRS / routing")
+smooth_cols <- 1:3
+```
+
+Four patterns stand out across @fig-efficiency and @tbl-exponents:
+
+- **Every balanced design substantially outperforms SRS ($\alpha \approx `r fmt_range(exp_mat["SRS / routing", ])`$):** Across all six sequence-and-algorithm combinations and all four surfaces, empirical convergence rates jump to $\alpha \in [`r fmt(min(exp_mat[bal_rows, ]))`, `r fmt(max(exp_mat[bal_rows, ]))`]$, translating into large and growing precision gains as $n$ increases.
+- **`Sobol / warp` is in a class of its own ($\alpha \approx `r fmt_range(exp_mat["Sobol / warp", smooth_cols])`$ on smooth surfaces, $`r fmt(exp_mat["Sobol / warp", 4])`$ on patchy):** Pairing Sobol's 2D $(0, 2)$-net stratification (@sec-balance) with `"warp"`'s smooth, non-crossing 2D deformation (@sec-displacement) avoids polygon-boundary clipping and preserves stratification along both axes.
+As a result, `Sobol / warp` achieves the fastest convergence on every single surface—including the rotated gradient ($\alpha = `r fmt(exp_mat["Sobol / warp", 3])`$) and the smooth Gaussian ($\alpha = `r fmt(exp_mat["Sobol / warp", 1])`$), where `GRTS / warp` reaches $`r fmt(exp_mat["GRTS / warp", 3])`$ and $`r fmt(exp_mat["GRTS / warp", 1])`$.
+- **Boundary clipping equalizes Sobol and GRTS under `"acceptance sampling"` and `"routing"`:** Because the $w = 0.3$ diagonal strip cuts obliquely across the unit square's dyadic rectangles, `"acceptance sampling"` loses Sobol's full-strip advantage at the boundary ($\alpha = `r fmt_range(exp_mat["Sobol / acceptance", smooth_cols])`$ for Sobol vs. $`r fmt_range(exp_mat["GRTS / acceptance", smooth_cols])`$ for GRTS on the three smooth surfaces).
+Likewise, folding coordinates onto a 1D Morton curve in `"routing"` puts Sobol and GRTS on virtually identical footing across all four surfaces ($\alpha = `r fmt_range(exp_mat[c("Sobol / routing", "GRTS / routing"), ])`$).
+- **Local 2D geometry matters on patchy surfaces:** On **4. Patchy surface**, where correlation is local and isotropic rather than a global trend, avoiding long cross-domain jumps matters most: `"warp"` ($`r fmt(exp_mat["Sobol / warp", 4])`$ Sobol, $`r fmt(exp_mat["GRTS / warp", 4])`$ GRTS) and `"acceptance sampling"` ($`r fmt(exp_mat["Sobol / acceptance", 4])`$ Sobol, $`r fmt(exp_mat["GRTS / acceptance", 4])`$ GRTS) both outperform 1D `"routing"` ($`r fmt(exp_mat["Sobol / routing", 4])`$ Sobol, $`r fmt(exp_mat["GRTS / routing", 4])`$ GRTS), which shifts points across empty quadrants along the Morton curve.
+
+### Inference and variance estimation {#sec-inference}
+
+Every sequence-and-algorithm combination in `sbsampling` selects locations with
+uniform inclusion density $\pi(\mathbf{x}) = n / A$ per unit of ellipsoidal
+surface area $A$.
+Consequently, the **Hájek (sample mean) estimator** of the domain mean
+$\mu = A^{-1}\int_D y(\mathbf{x})\,\mathrm{d}\mathbf{x}$ is simply the
+**unweighted mean** $\hat{\mu} = n^{-1}\sum_{j=1}^n y(\mathbf{x}_j)$, and
+$A\,\hat{\mu}$ estimates the domain total.
+(Because `"warp"` and `"routing"` have strictly fixed sample size $n$, the
+Hájek and continuous Horvitz–Thompson [Cordy 1993] estimators coincide
+identically; under `"acceptance sampling"`, stopping after $n$ accepted points
+fixes the realised sample size so $\hat{\mu}$ acts as the location-invariant
+Hájek ratio estimator without needing $A$.)
+
+Estimating the *sampling variance* of $\hat{\mu}$ from a single spatially
+balanced sample requires more care, because many joint inclusion densities
+$\pi(\mathbf{x}, \mathbf{x}')$ at short distances are near or equal to zero, so
+no strictly design-unbiased variance estimator exists (Grafström and Schelin
+2014):
+
+- **Why the SRS variance estimator $s^2 / n$ overestimates variance:**
+  As in classical systematic sampling (Knottnerus 2003), spreading the $n$
+  points evenly across a spatially autocorrelated surface induces a **negative
+  intra-sample (intraclass) correlation** $\rho_{\text{intra}} < 0$ across the
+  sample as a whole: when some points fall in high-response areas, spatial
+  balance forces the remaining points into low-response areas.
+  Because $\operatorname{Var}(\hat{\mu}) = (\sigma^2 / n)[1 + (n - 1)\rho_{\text{intra}}]$
+  while $\mathbb{E}[s^2] = \sigma^2(1 - \rho_{\text{intra}})$, the naive SRS
+  formula $s^2 / n = [n(n - 1)]^{-1}\sum_{j=1}^n (y_j - \hat{\mu})^2$
+  overestimates the true variance on smooth or autocorrelated surfaces—producing
+  safe, conservative confidence intervals that can be several times wider than
+  necessary (@fig-efficiency).
+
+- **Local neighbourhood variance estimators:**
+  Because spatial balance eliminates broad-scale variation between regions,
+  only fine-scale variation *between neighbouring sample points* contributes to
+  $\operatorname{Var}(\hat{\mu})$.
+  Two established estimators exploit this directly using only the realised
+  coordinates and inclusion probabilities:
+  1. **Nearest-neighbour / local-difference estimator (Grafström and Schelin 2014):**
+     implemented in `BalancedSampling::vsb(probs = rep(n / A, n), ys = y, xs = coords)`
+     (dividing the returned total-variance estimate by $A^2$, or passing
+     `probs = rep(1, n)` and dividing by $n^2$).
+     In its simplest 1-nearest-neighbour form for equal probabilities,
+     $\widehat{\operatorname{Var}}(\hat{\mu}) = (2n^2)^{-1}\sum_{j=1}^n (y_j - y_{\text{nn}(j)})^2$,
+     which is guaranteed non-negative and can even be evaluated directly from
+     great-circle nearest neighbours without projecting `(lon, lat)`.
+  2. **Local-mean variance estimator (Stevens and Olsen 2003):**
+     contrasts each observation against an inverse-distance-weighted local mean
+     of its four nearest spatial neighbours, cancelling local linear trends
+     even more effectively than single-neighbour differences.
+     In R, pass the sample as a projected planar `sf` object (with `weight = A / n`,
+     or `weight = 1 / n` for the mean) to `spsurvey::cont_analysis()`, which
+     computes the local-mean standard error (`vartype = "Local"`, the default)
+     for GRTS, BAS, and Sobol designs alike (Robertson et al. 2018).
+
+**In short:** Balanced designs converge at $O(n^{-\alpha})$ with $\alpha$ well above SRS's $0.50$—especially `Sobol / warp`.
+Estimate domain means with the plain sample mean, and use a local-neighbourhood variance estimator rather than $s^2 / n$ to capture the precision gain in confidence intervals.
 
 ## Choosing a sampler {#sec-choosing}
 
-<!-- TODO (draft 2): confirm after the evidence of @sec-awkward and @sec-efficiency; keep it short and link to the README table. -->
-
-Picking a continuous sampler boils down to two independent choices:
+Picking a continuous sampler in `sbsampling` reduces to two separate decisions:
 
 **1. Which sequence?**
 
-- Choose `sample_sobol()` whenever the study variable could follow an east–west or north–south gradient: it is the only sequence that stratifies thin strips, rectangular blocks, and squares simultaneously (@sec-balance).
-- Choose `sample_grts()` when you want classical GRTS square-grid stratification, when you need an index range beyond Sobol's $2^{32}$ ceiling (up to $2^{53}$), or when `"acceptance sampling"` must extract a tiny polygon from a huge regional or national `master_bbox` (via the GRTS index plan, @sec-index-plan).
-- Choose `sample_srs()` when you need an exact, continuous-area simple random sample as a benchmark.
+- Choose `sample_sobol()` whenever response variables may vary along east–west or north–south gradients: it stratifies thin strips, rectangular blocks, and squares simultaneously (@sec-balance, @sec-efficiency).
+- Choose `sample_grts()` when you specifically want classical GRTS square-cell stratification, when you need an index capacity above $2^{32}$ (up to $2^{53}$), or when `"acceptance sampling"` must extract a small polygon inside a very large regional or national `master_bbox` via the GRTS index plan (@sec-index-plan).
+- Choose `sample_srs()` as an exact continuous-area simple random sampling benchmark.
 
 **2. Which algorithm?**
 
-- Choose `"acceptance sampling"` when the polygon fills a reasonable fraction of its bounding box (or with `sample_grts()` on small sub-polygons), and *always* when you need a master sample shared across multiple overlapping polygons.
-- Choose `"warp"` for thin, diagonal, coastal, or fragmented polygons where acceptance sampling rejects too many points or degrades in balance: `"warp"` has zero rejection and displaces points far less than 1D routing (@sec-displacement).
-- Choose `"routing"` when you specifically want classical 1D GRTS ordering along the polygon's area (or as the fast zero-rejection default of `sample_srs()`).
-The package README summarizes the properties of every combination in a quick-reference table.
+- Choose `"acceptance sampling"` when the polygon covers a reasonable share of its bounding box (or with `sample_grts()` on small sub-polygons), and whenever overlapping polygons must share a **master sample** via `master_bbox`.
+- Choose `"warp"` for thin, diagonal, coastal, or fragmented polygons where acceptance sampling rejects too many candidates or loses balance: `"warp"` has zero rejection and preserves 2D coordinate ordering better than 1D routing (@sec-displacement).
+- Choose `"routing"` when you want the continuous 1D Morton-curve analogue of GRTS (or as the zero-rejection default of `sample_srs()`).
+
+See the package README for a compact quick-reference table of all combinations.
 
 ## References {.unnumbered}
 
 Burley B. (2020). Practical hash-based Owen scrambling. *Journal of Computer Graphics Techniques* 9 (4): 1–20. https://jcgt.org/published/0009/04/01/.
 
+Cordy C.B. (1993). An extension of the Horvitz–Thompson theorem to point sampling from a continuous universe. *Statistics & Probability Letters* 18 (5): 353–362.
+
+Grafström A. & Schelin L. (2014). How to select representative samples. *Scandinavian Journal of Statistics* 41 (2): 277–290.
+
 Grafström A. & Prentius W. (2026). Distributionally balanced sampling designs. *Biometrics* 82 (3): ujag124. https://doi.org/10.1093/biomtc/ujag124.
 
 Joe S. & Kuo F.Y. (2008). Constructing Sobol sequences with better two-dimensional projections. *SIAM Journal on Scientific Computing* 30 (5): 2635–2654. https://doi.org/10.1137/070709359.
 
-Owen A.B. (1995). Randomly permuted $(t, m, s)$-nets and $(t, s)$-sequences. In *Monte Carlo and Quasi-Monte Carlo Methods in Scientific Computing*, pp. 299–317. Springer, New York.
+Knottnerus P. (2003). *Sample Survey Theory: Some Pythagorean Perspectives.* Springer, New York.
+
+Niederreiter H. (1992). *Random Number Generation and Quasi-Monte Carlo Methods*. CBMS-NSF Regional Conference Series in Applied Mathematics 63. SIAM, Philadelphia. https://doi.org/10.1137/1.9781611970081.
+
+Owen A.B. (1995). Randomly permuted $(t, m, s)$-nets and $(t, s)$-sequences. In *Monte Carlo and Quasi-Monte Carlo Methods in Scientific Computing*, Lecture Notes in Statistics 106, pp. 299–317. Springer, New York.
 
 Owen A.B. (2003). Variance with alternative scramblings of digital nets. *ACM Transactions on Modeling and Computer Simulation* 13 (4): 363–378. https://doi.org/10.1145/945511.945518.
 
@@ -1421,10 +1625,14 @@ Pharr M., Jakob W. & Humphreys G. (2023). *Physically Based Rendering: From Theo
 
 Robertson B.L., Brown J.A., McDonald T. & Jaksons P. (2013). BAS: Balanced Acceptance Sampling of Natural Resources. *Biometrics* 69 (3): 776–784. https://doi.org/10.1111/biom.12059.
 
+Robertson B.L., McDonald T., Price C.J. & Brown J.A. (2018). Halton iterative partitioning: spatially balanced sampling via partitioning. *Environmental and Ecological Statistics* 25 (3): 305–323. https://doi.org/10.1007/s10651-018-0406-6.
+
 Rosenblatt M. (1952). Remarks on a Multivariate Transformation. *The Annals of Mathematical Statistics* 23 (3): 470–472. https://doi.org/10.1214/aoms/1177729394.
 
-Stevens D.L. & Olsen A.R. (2004). Spatially balanced sampling of natural resources. *Journal of the American Statistical Association* 99: 262–278.
+Stevens D.L. & Olsen A.R. (2003). Variance estimation for spatially balanced samples of environmental resources. *Environmetrics* 14 (6): 593–610. https://doi.org/10.1002/env.606.
 
-Theobald D., Stevens D., White D., Urquhart N., Olsen A. & Norman J. (2007). Using GIS to Generate Spatially Balanced Random Survey Designs for Natural Resource Applications. *Environmental Management* 40 (1): 134–146.
+Stevens D.L. & Olsen A.R. (2004). Spatially balanced sampling of natural resources. *Journal of the American Statistical Association* 99 (465): 262–278. https://doi.org/10.1198/016214504000000250.
+
+Theobald D.M., Stevens D.L., White D., Urquhart N.S., Olsen A.R. & Norman J.B. (2007). Using GIS to Generate Spatially Balanced Random Survey Designs for Natural Resource Applications. *Environmental Management* 40 (1): 134–146. https://doi.org/10.1007/s00267-005-0199-x.
 
 Vegdahl N. (2021). Psychopath Renderer | Building a Better LK Hash. https://psychopath.io/post/2021_01_30_building_a_better_lk_hash (consulted 15 October 2026).
