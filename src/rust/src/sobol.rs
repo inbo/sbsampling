@@ -1199,7 +1199,7 @@ pub(crate) fn sample_from_wkb<S: Sequence>(
                 });
             }
             targets.sort_by(|a, b| a.offset.total_cmp(&b.offset)); // no NaN panic
-            route(&mut targets, &signed_rings, root_cell, 1)
+            route(&mut targets, &signed_rings, root_cell, 0)
                 .map_err(|e| Error::Other(format!("routing failed: {e}")))?;
             if targets
                 .iter()
@@ -1230,7 +1230,7 @@ pub(crate) fn sample_from_wkb<S: Sequence>(
                     lat: f64::NAN,
                 });
             }
-            route_warp(&mut targets, &signed_rings, root_cell, 1)
+            route_warp(&mut targets, &signed_rings, root_cell, 0)
                 .map_err(|e| Error::Other(format!("warp routing failed: {e}")))?;
             if targets
                 .iter()
@@ -1504,7 +1504,7 @@ mod tests {
             })
             .collect();
         t.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-        route(&mut t, &rings, root, 1).expect("routing failed");
+        route(&mut t, &rings, root, 0).expect("routing failed");
         t.iter()
             .map(|p| Point::new(p.lon, s_to_lat(p.lat)))
             .collect()
@@ -1599,7 +1599,7 @@ mod tests {
                 lat: f64::NAN,
             })
             .collect();
-        route_warp(&mut t, &rings, root, 1).expect("warp routing failed");
+        route_warp(&mut t, &rings, root, 0).expect("warp routing failed");
         t.sort_by_key(|p| p.id);
         t.iter()
             .map(|p| Point::new(p.lon, s_to_lat(p.lat)))
