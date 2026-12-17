@@ -1193,17 +1193,18 @@ We now compare all three sequences under two geometric stress tests inside a uni
 
 ### Shrinking compact square: scan cost without balance loss
 
-@tbl-fill-ratio shrinks a square polygon in powers of 4 inside the unit-square `master_bbox` ($n = 32$, `"acceptance sampling"`).
-Because the polygon remains a compact aligned square at every step, neither GRTS nor Sobol loses spatial balance relative to SRS as the fill ratio drops.
-What differs is computational reach: `sample_sobol()` and `sample_srs()` must evaluate every index up to `indices_scanned`, whereas `sample_grts()` uses its index plan (@sec-index-plan) to keep runtime nearly flat even at fill ratio $4^{-7} \approx 6.1 \times 10^{-5}$ (and well beyond Sobol's $2^{32}$ index ceiling).
+@tbl-fill-ratio shrinks an aligned square inside the unit-square `master_bbox` (side $2^{-k}$, fill ratio $4^{-k}$; $n = 32$, `"acceptance sampling"`).
+Because the polygon stays a compact aligned square, the sequence is simply restricted to a smaller part of the box.
+The table reports the virtual scan length (`scanned`, from the Sobol sample; the other sequences are similar), the energy distance of each sample (one seed, so small differences between sequences are not meaningful), and the elapsed time per call (median of 5 calls, measured when the table was built).
+The scan length grows as $n / \text{fill}$ for every sequence, but only `sample_grts()` can skip the indices whose candidate falls outside the bounding box of the polygon (@sec-index-plan).
 
 ```{r}
 #| label: tbl-fill-ratio
 #| tbl-cap: "Acceptance sampling of an increasingly smaller square inside a
-#|  unit-square master_bbox (n = 32, seed 123151). Energy distance (ED; rescaled
-#|  to the unit square) stays low for both GRTS and Sobol compared to SRS,
-#|  while the GRTS index plan keeps elapsed time near zero at small fill
-#|  ratios."
+#|  unit-square master_bbox (n = 32, seed 123151): virtual scan length of the
+#|  Sobol sample, energy distance (ED, rescaled to the unit square, one seed)
+#|  and elapsed time (median of 5 calls, measured when the
+#|  table was built)."
 
 make_square_wkb <- function(u0, v0, side) {
   poly <- st_polygon(list(matrix(
