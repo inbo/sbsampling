@@ -1,0 +1,65 @@
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+
+name: R-CMD-check-OS
+
+jobs:
+  R-CMD-check:
+    runs-on: ${{ matrix.config.os }}
+
+    name: ${{ matrix.config.name }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - {name: 'R release on macOS', os: macOS-latest,   r: 'release'}
+          - {name: 'R release on Windows', os: windows-latest, r: 'release'}
+          - {name: 'R devel on Ubuntu', os: ubuntu-26.04,   r: 'devel', rspm: "https://packagemanager.rstudio.com/cran/__linux__/resolute/latest"}
+          - {name: 'R oldrel on Ubuntu', os: ubuntu-26.04,   r: 'oldrel', rspm: "https://packagemanager.rstudio.com/cran/__linux__/resolute/latest"}
+
+    env:
+      R_REMOTES_NO_ERRORS_FROM_WARNINGS: true
+      _R_CHECK_SYSTEM_CLOCK_: false
+      RSPM: ${{ matrix.config.rspm }}
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+
+      - uses: r-lib/actions/setup-r@3d375b4861295696a870e3f189d4564d4ca9da6d
+        with:
+          r-version: ${{ matrix.config.r }}
+          extra-repositories: https://inbo.r-universe.dev https://cranhaven.r-universe.dev
+
+      - uses: r-lib/actions/setup-pandoc@6cf11da387d58095e7bd4ce3bcc075bd9aea9716
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cache Rust workspace
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 #v2.9.2
+        with:
+          workspaces: "src/rust"
+
+      - uses: r-lib/actions/setup-r-dependencies@8efa4208c1e4a4837731d3c22011c7550205df2f
+        with:
+          extra-packages: | # local::. workaround for Windows; https://github.com/quarto-dev/quarto-r/issues/217
+            any::rcmdcheck
+            any::remotes
+            local::.
+          needs: check
+
+      - uses: r-lib/actions/check-r-package@196dc04f2cf1bc6b642b368cb754a7b98eb9eec6
+        with:
+          error-on: '"error"'

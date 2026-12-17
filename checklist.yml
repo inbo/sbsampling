@@ -1,0 +1,35 @@
+description: Configuration file for checklist::check_pkg()
+package: yes
+allowed:
+  warnings: []
+  notes:
+  - motivation: Will be fixed when website is deployed
+    value: "checking CRAN incoming feasibility ... NOTE\nMaintainer: 'Hans Van Calster
+      <hans.vancalster@inbo.be>'\n\nNew submission\n\nFound the following (possibly)
+      invalid URLs:\n  URL: https://inbo.github.io/sbsampling/\n    From: DESCRIPTION\n
+      \         inst/CITATION\n    Status: 404\n    Message: Not Found\n\nFound the
+      following (possibly) invalid ROR IDs:\n  ID: 00j54wy13\t(from: DESCRIPTION)"
+required:
+- CITATION
+- DESCRIPTION
+- R CMD check
+- checklist
+- documentation
+- filename conventions
+- folder conventions
+- license
+- lintr
+- organisation
+- repository secret
+- spelling
+spelling:
+  default: en-GB
+  ignore:
+  - .github
+  - docs/
+  - LICENSE.md
+  - R/extendr-wrappers.R
+  - tests/testthat/_snaps/
+pak: []
+gha_install: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | bash -s --
+  -y

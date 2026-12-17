@@ -1,0 +1,52 @@
+on:
+  push:
+    branches-ignore:
+      - ghpages
+
+name: "check package with checklist"
+
+jobs:
+  check-package:
+    runs-on: ubuntu-24.04
+    name: check-package
+    env:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      RSPM: "https://packagemanager.rstudio.com/cran/__linux__/noble/latest"
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository for Rust cache key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: llvm-tools
+      - name: Add Rust llvm-tools to PATH for covr
+        run: |
+          SYSROOT=$(rustc --print sysroot)
+          LLVM_BIN=$(dirname "$(find "$SYSROOT" -name llvm-cov | head -n 1)")
+          echo "$LLVM_BIN" >> "$GITHUB_PATH"
+      - name: Cache Rust workspace
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 #v2.9.2
+        with:
+          workspaces: "src/rust"
+          cache-targets: false
+      - name: "Check package with checklist"
+        uses: inbo/actions/check_pkg@main
+        with:
+          cmd: |
+            sudo apt-get install -y libudunits2-dev libgdal-dev libgeos-dev libproj-dev
+            Rscript -e 'pak::pkg_install("rextendr", ask = FALSE)'
+          inbo-branch: devel
+  deploy-pages:
+    name: deploy-gh-pages
+    runs-on: ubuntu-24.04
+    needs: check-package
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - name: "Tag and deploy gh-pages"
+        uses: inbo/actions/check_deploy@main
