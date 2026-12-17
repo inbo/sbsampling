@@ -989,7 +989,8 @@ Repeating this down to `depth = 28` maps $[0, 1)^2$ onto the polygon with unifor
 When the polygon fills the entire bounding box, every split from `depth = 0` downward has $p_u = p_v = 1/2$, so `"warp"` reduces to the identity map.
 For an irregular polygon, boundary-crossing splits near the top of the tree have $p_u \neq 1/2$ or $p_v \neq 1/2$, shifting and stretching coordinates to pull points from empty regions into the polygon.
 Once recursion enters a deeper cell $C$ that lies *completely inside* the polygon, all subsequent splits below $C$ are $50/50$: no further distortion occurs inside $C$, which therefore receives an axis-aligned rectangular slice of $(u, v)$ scaled linearly onto $C$.
-While non-dyadic splits higher in the tree mean exact one-point-per-cell $(0, m, 2)$-net counts no longer hold globally, local 2D axis ordering and low-discrepancy spread are preserved smoothly.
+Non-dyadic splits higher in the tree mean that the exact one-point-per-cell $(0, m, 2)$-net counts no longer hold globally: warp deforms the net instead of relabelling it, and @sec-displacement measures how much it moves points.
+The hierarchical scheme does not guarantee that the order of the coordinates is preserved: only the first $u$-split depends on $u$ alone, and later splits use the areas of the quadrant that the $v$-decision has already selected.
 
 ### Exact routing (`algorithm = "routing"`) {#sec-alg-routing}
 
@@ -1152,7 +1153,8 @@ ggplot(arrows_df) +
 
 On this diagonal strip, `"warp"` reduces mean Euclidean displacement by `r disp_red_pct`% compared to `"routing"` (`r sprintf("%.3f", sobol_warp_mean)` versus `r sprintf("%.3f", sobol_route_mean)` for Sobol).
 More revealing is *how* points move: because this diagonal strip has a nearly uniform marginal area distribution along $u$ (except near the two clipped corners), `"warp"` barely shifts $u$ (`Mean |u' - u|` = `r sprintf("%.3f", sobol_warp_du)` vs. `r sprintf("%.3f", sobol_route_du)` for `"routing"`) and absorbs the empty NW and SE corners through vertical moves in $v$.
-For polygons whose width varies strongly along $u$, `"warp"` shifts $u$ as well, while always preserving left-to-right marginal order ($u_1 < u_2 \implies u_1' \le u_2'$) and conditional vertical order within every quadtree column.
+For polygons whose width varies strongly along $u$, `"warp"` shifts $u$ as well.
+The comparison above describes this strip only: the mapping is not guaranteed to preserve the order of the coordinates (@sec-alg-warp).
 
 ### Extending a sample and replacing inaccessible sites {#sec-oversample}
 
@@ -1162,14 +1164,23 @@ To prepare replacement ("oversample") sites for field crews:
 
 1. Draw `pts <- sample_sobol(wkb, n = n + n_extra, seed = s, algorithm = "warp")` (or any other sequence/algorithm combination) in advance, or re-run with a larger `n` later using the original `seed`.
 2. Use rows `1:n` (the $n$ smallest `rank` values) as the base sample.
-3. Whenever a base site cannot be visited, activate replacement rows `n + 1`, `n + 2`, ... in strictly increasing `rank` order so that the active sample remains a contiguous prefix of the sequence and preserves spatial balance.
+3. Whenever a base site cannot be visited, activate the next unused replacement row (`n + 1`, `n + 2`, ...) in increasing `rank` order.
+
+The active sample is then the first $n + k$ rows minus the $k$ sites that were dropped.
+It is no longer a prefix of the sequence, so its balance is not guaranteed: the dropped sites leave small holes that the replacements do not fill.
+The replacements do come from the same balanced sequence, and if the balance of the realised sample matters it can be checked with a balance measure such as the energy distance (@sec-awkward).
+Two cautions apply:
+
+- Sites are rarely dropped at random.
+If inaccessibility is related to the response, the final sample describes the part of the domain that can be visited, and the target population should be stated accordingly.
+- Keep the dropped sites and their `rank` values in the survey documentation, so that the realised sample can be reconstructed and its balance assessed.
 
 Note the scope difference in @tbl-alg-summary: for `"warp"` and `"routing"`, prefix stability holds *for a fixed polygon* (changing the polygon changes its clipped quadrant areas and therefore where index $i$ lands), whereas for `"acceptance sampling"` with a shared `master_bbox` it also holds *across different polygons*.
 
-| Algorithm | Rejection | Prefix stable? | Master sample across polygons? | Effect on `@sec-balance` guarantees |
+| Algorithm | Rejection | Prefix stable? | Master sample across polygons? | Effect on the guarantees of @sec-balance |
 |:--|:--|:--|:--|:--|
 | `"acceptance sampling"` | Yes ($\approx n / \text{fill}$ virtual scan; pruned by index plan for GRTS) | Yes (per polygon and across polygons sharing `master_bbox`) | **Yes** (with shared `master_bbox` and `seed`) | Exact inside interior cells; degrades on thin non-compact shapes whose area approaches $1/n$ of the box |
-| `"warp"` | Zero (indices $0 \dots n-1$) | Yes (per polygon) | No (depends on polygon areas) | Identity on a full box; maps axis-aligned rectangles linearly onto full interior cells, preserving 2D marginal/conditional order |
+| `"warp"` | Zero (indices $0 \dots n-1$) | Yes (per polygon) | No (depends on polygon areas) | Identity on a full box; maps axis-aligned rectangles linearly onto full interior cells; deforms the net near the polygon boundary (@sec-displacement) |
 | `"routing"` | Zero (indices $0 \dots n-1$) | Yes (per polygon) | No (depends on polygon areas) | Continuous analogue of 1D GRTS balance along the Morton curve; shifts both axes across empty quadrants |
 
 : Comparison of the three fitting algorithms across sequences. {#tbl-alg-summary}
