@@ -27,6 +27,72 @@ library(sbsampling)
 library(ggplot2)
 library(patchwork)
 library(sf)
+
+# Number formatting for inline R code.
+fmt <- function(x, digits = 2) formatC(x, format = "f", digits = digits)
+fmt_sci <- function(x) formatC(x, format = "e", digits = 1)
+rng_txt <- function(x, digits = 2) {
+  paste0(fmt(min(x), digits), " - ", fmt(max(x), digits))
+}
+
+
+find_pkg_root <- function() {
+  for (d in c(".", "..")) {
+    desc <- file.path(d, "DESCRIPTION")
+    if (file.exists(desc)) {
+      pkg <- tryCatch(
+        read.dcf(desc, fields = "Package")[1, 1], error = function(e) NA
+      )
+      if (identical(unname(pkg), "sbsampling")) {
+        return(normalizePath(d, winslash = "/"))
+      }
+    }
+  }
+  NULL
+}
+
+cached <- function(name, expr, key = NULL) { # nolint:cyclocomp_linter
+  file <- paste0("vignette_", name, ".rds")
+  root <- find_pkg_root()
+  dev_dir <- Sys.getenv("SBSAMPLING_VIGNETTE_CACHE", unset = "")
+
+  # If dev_dir is a relative path (e.g. "inst/extdata") and we're inside the
+  # source repo, anchor it to the package root regardless of getwd().
+  if (
+    nzchar(dev_dir) && !is.null(root) && !grepl(
+      "^(/|[A-Za-z]:[/\\\\]|~)", dev_dir
+    )
+  ) {
+    dev_dir <- file.path(root, dev_dir)
+  }
+
+  paths <- unique(c(
+    if (nzchar(dev_dir)) file.path(dev_dir, file),
+    if (!is.null(root)) file.path(root, "inst", "extdata", file),
+    system.file("extdata", file, package = "sbsampling")
+  ))
+
+  recompute <- identical(Sys.getenv("SBSAMPLING_VIGNETTE_RECOMPUTE"), "true")
+  if (!recompute) {
+    for (p in paths[nzchar(paths)]) {
+      if (file.exists(p)) {
+        obj <- readRDS(p)
+        if (is.null(key) || identical(attr(obj, "cache_key"), key)) {
+          return(obj)
+        }
+      }
+    }
+  }
+
+  res <- expr
+  attr(res, "cache_key") <- key
+  if (nzchar(dev_dir)) {
+    dir.create(dev_dir, showWarnings = FALSE, recursive = TRUE)
+    saveRDS(res, file.path(dev_dir, file))
+  }
+  res
+}
+
 ```
 
 ## Introduction {#sec-intro}
@@ -431,18 +497,19 @@ Once we replace a coarse raster grid with a continuous address space, the main d
 In `sbsampling`, a sequence is a function $i \mapsto (u_i, v_i) \in [0, 1)^2$ with two practical properties:
 
 - **Direct access (stateless):** element $i$ is computed directly from `seed` and $i$, without generating elements $0, \dots, i - 1$ first.
+(the R functions themselves always draw a prefix of size $n$)
 - **Prefix stability:** the first $n_1$ elements of a sequence of length $n_2 > n_1$ (for a fixed seed and polygon) are identical to the $n_1$-element sample.
 
 Internally, each coordinate $u_i$ and $v_i$ is represented as a 32-bit fixed-point fraction in $[0, 1)$ (multiples of $2^{-32} \approx 2.33 \times 10^{-10}$, following standard quasi-Monte Carlo practice; Pharr et al. 2023), which the engine of @sec-engine maps onto the ellipsoid.
 This gives effectively continuous coordinate resolution: under $1\text{ cm}$ at the equator even on a global bounding box (and sub-millimetre on regional domains).
 
-Both balanced sequences follow a three-step recipe:
+The spatially balanced sequences used in `sample_grts()` and `sample_sobol()` follow a three-step recipe:
 
 1. **Digit reversal (radical inverse).** Write the index $i$ in base $b$ and mirror its digits across the radix point so that the *least* significant digit of $i$ controls the *coarsest* position in $[0, 1)$. Because the last digit cycles fastest as $i$ increments, consecutive indices automatically alternate across coarse sub-regions.
 2. **Nested scrambling.** Randomly permute the digit values at every node of the digit tree (an Owen scramble; Owen 1995). This turns a deterministic sequence into a probability sample with uniform marginal density while keeping its stratification intact.
 3. **Coordinate decoding.** Convert the scrambled digit string(s) into the unit-square pair $(u, v)$.
 
-GRTS and Sobol differ in the base $b$ and in whether the two axes are scrambled jointly or separately; simple random sampling skips the recipe altogether.
+GRTS and Sobol differ in the base $b$ and in whether the two axes are scrambled jointly or separately; simple random sampling (`sample_srs()`) skips the recipe altogether.
 
 ### Simple random sampling: the baseline {#sec-srs-seq}
 
@@ -454,6 +521,7 @@ SRS serves as the unbalanced baseline in @sec-balance, @sec-awkward, and @sec-ef
 
 ### GRTS as a scrambled van der Corput sequence {#sec-grts-steps}
 
+`sample_grts` is a GRTS implementation based on an Owen scrambled van der Corput base 4 sequence.
 We can trace the three-step recipe on a 16-cell ($H = 2$) grid.
 GRTS reads $i$ as a single base-4 integer and turns it into $(u, v)$.
 Below we present the three steps in the order easiest to visualise; in the engine, scrambling acts on the base-4 digits *before* Morton decoding.
@@ -601,8 +669,11 @@ grid_plot(mc$u, mc$v, i, title = "Unscrambled") +
 Three properties stand out from @tbl-vdc-plain and @fig-vdc-grid:
 
 - **Preserved square stratification.** Scrambling changes *which* quadrant and sub-cell are visited when, while ensuring that every run of 4 consecutive indices visits each coarse quadrant once and all 16 indices visit each $4 \times 4$ cell once.
-- **Unconstrained single-axis projections.** In @tbl-vdc-plain, the first four points ($i = 0, 1, 2, 3$) fall in either the bottom or the top row. Because the base-4 scramble permutes all four quadrants jointly—including swaps between $u$ and $v$—multiple points can still share the same vertical column or horizontal row.
-- **32 levels without storing a tree.** `sample_grts()` extends this construction to 32 base-4 digits (a $2^{32} \times 2^{32}$ grid). Rather than storing permutations in memory, each node's permutation is computed on demand by hashing `(seed, original digits above the node)`. Because 32 base-4 digits consume a 64-bit integer index, `sample_grts()` supports indices up to $2^{53}$ (the largest consecutive integer representable exactly as an R `double`).
+- **Unconstrained single-axis projections.** In @tbl-vdc-plain, the first four points ($i = 0, 1, 2, 3$) fall in either the bottom or the top row.
+Because the base-4 scramble permutes all four quadrants jointly—including swaps between $u$ and $v$—multiple points can still share the same vertical column or horizontal row.
+- **32 levels without storing a tree.** `sample_grts()` extends this construction to 32 base-4 digits (a $2^{32} \times 2^{32}$ grid).
+Rather than storing permutations in memory, each node's permutation is computed on demand by hashing `(seed, original digits above the node)`.
+Because 32 base-4 digits consume a 64-bit integer index, `sample_grts()` supports indices up to $2^{53}$ (the largest consecutive integer representable exactly as an R `double`).
 
 ### Sobol: the same recipe, applied per axis {#sec-sobol-recipe}
 
@@ -892,8 +963,8 @@ The engine requires nothing from a sequence beyond the pair $(u_i, v_i)$ for a r
 
 ### Continuous domains without grid discretisation
 
-Classical software implementations of continuous GRTS approximate a polygon by building a dense raster or point grid ($N = 4^H$) in memory, sorting all $N$ cells along a 1D address line, and jittering within selected cells.
-That creates memory pressure over large regions and ties spatial resolution to the chosen grid step $H$.
+Classical software implementations of GRTS approximate a polygon by building a dense raster or point grid ($N = 4^H$) in memory or stored in a database on disk, sorting all $N$ cells along a 1D address line, and jittering within selected cells.
+That creates memory pressure or requires a lot of disk storage over large regions and ties spatial resolution to the chosen grid step $H$.
 By evaluating $(u_i, v_i)$ at 32-bit resolution on demand and clipping vector boundaries directly, `sbsampling` avoids allocating a background grid.
 
 ### Equal-area coordinates on the ellipsoid {#sec-coordinate-transform}
@@ -920,7 +991,10 @@ To map $s$ back to geodetic latitude $\phi$, the engine starts from $\phi_0 = \a
 The transformation above maps $[0, 1)^2$ onto a reference bounding box $[\text{lon}_{\min}, \text{lon}_{\max}] \times [\text{lat}_{\min}, \text{lat}_{\max}]$:
 
 - **Default (`master_bbox = NULL`):** the tight bounding box of the polygon (`bbox`) is used, maximising the polygon's fill ratio.
-- **Custom `master_bbox = c(xmin, ymin, xmax, ymax)`:** fixes a shared outer coordinate frame (such as a country or monitoring region). All calls using the same `master_bbox` and `seed` evaluate the same candidate stream. Paired with `"acceptance sampling"`, overlapping or adjacent polygons automatically draw from a common **master sample**. (If the input polygon extends outside `master_bbox`, only the intersection inside `master_bbox` is sampled and a warning is issued.)
+- **Custom `master_bbox = c(xmin, ymin, xmax, ymax)`:** fixes a shared outer coordinate frame (such as a country or monitoring region).
+All calls using the same `master_bbox` and `seed` evaluate the same candidate stream.
+Paired with `"acceptance sampling"`, overlapping or adjacent polygons automatically draw from a common **master sample**.
+(If the input polygon extends outside `master_bbox`, only the intersection inside `master_bbox` is sampled and a warning is issued.)
 
 ### The exact-area quadtree {#sec-quadtree}
 
@@ -1051,30 +1125,33 @@ disp_combos <- list(
   list(seq = "Sobol", fn = sample_sobol, algs = c("warp", "routing"))
 )
 
-disp_stats <- do.call(rbind, lapply(disp_combos, function(cb) {
-  do.call(rbind, lapply(cb$algs, function(alg) {
-    res <- lapply(1:50, function(sd) {
-      raw <- unit_sample(cb$fn, n = 64, seed = sd)
-      out <- mapped_uv(cb$fn, alg = alg, n = 64, seed = sd)
-      du <- abs(out$u_out - raw$u)
-      dv <- abs(out$v_out - raw$v)
-      list(d = sqrt(du^2 + dv^2), du = du, dv = dv)
-    })
-    dists <- unlist(lapply(res, `[[`, "d"))
-    dus   <- unlist(lapply(res, `[[`, "du"))
-    dvs   <- unlist(lapply(res, `[[`, "dv"))
-    data.frame(
-      Sequence = cb$seq,
-      Algorithm = alg,
-      `Mean |u' - u|` = mean(dus),
-      `Mean |v' - v|` = mean(dvs),
-      `Mean distance` = mean(dists),
-      `90th percentile` = unname(quantile(dists, 0.90)),
-      `Max distance` = max(dists),
-      check.names = FALSE
-    )
+disp_stats <- cached(
+  "displacement",
+  do.call(rbind, lapply(disp_combos, function(cb) {
+    do.call(rbind, lapply(cb$algs, function(alg) {
+      res <- lapply(1:50, function(sd) {
+        raw <- unit_sample(cb$fn, n = 64, seed = sd)
+        out <- mapped_uv(cb$fn, alg = alg, n = 64, seed = sd)
+        du <- abs(out$u_out - raw$u)
+        dv <- abs(out$v_out - raw$v)
+        list(d = sqrt(du^2 + dv^2), du = du, dv = dv)
+      })
+      dists <- unlist(lapply(res, `[[`, "d"))
+      dus   <- unlist(lapply(res, `[[`, "du"))
+      dvs   <- unlist(lapply(res, `[[`, "dv"))
+      data.frame(
+        Sequence = cb$seq,
+        Algorithm = alg,
+        `Mean |u' - u|` = mean(dus),
+        `Mean |v' - v|` = mean(dvs),
+        `Mean distance` = mean(dists),
+        `90th percentile` = unname(quantile(dists, 0.90)),
+        `Max distance` = max(dists),
+        check.names = FALSE
+      )
+    }))
   }))
-}))
+)
 
 sobol_warp_mean  <- disp_stats$`Mean distance`[
   disp_stats$Sequence == "Sobol" & disp_stats$Algorithm == "warp"
@@ -1099,11 +1176,11 @@ knitr::kable(disp_stats, digits = 3)
 #|  mapped polygon points (blue dots) for n = 32 (seed 42) on a diagonal
 #|  strip (w = 0.2). On this strip, whose vertical cross-section has nearly
 #|  constant area across u, warp moves points almost vertically into the strip
-#|  without crossing paths, whereas 1D routing shifts points across quadrants
+#|  with few crossing paths, whereas 1D routing shifts points across quadrants
 #|  along the Morton curve."
 #| fig-alt: "Four square panels (GRTS/warp, GRTS/routing, Sobol/warp,
 #|  Sobol/routing) showing arrows from raw points in the unit square into a
-#|  diagonal strip: warp arrows point nearly straight up or down without
+#|  diagonal strip: warp arrows point nearly straight up or down with few
 #|  crossing, while routing arrows cross diagonally and horizontally."
 #| fig-width: 10
 #| fig-height: 3.1
@@ -1152,9 +1229,11 @@ ggplot(arrows_df) +
 ```
 
 On this diagonal strip, `"warp"` reduces mean Euclidean displacement by `r disp_red_pct`% compared to `"routing"` (`r sprintf("%.3f", sobol_warp_mean)` versus `r sprintf("%.3f", sobol_route_mean)` for Sobol).
-More revealing is *how* points move: because this diagonal strip has a nearly uniform marginal area distribution along $u$ (except near the two clipped corners), `"warp"` barely shifts $u$ (`Mean |u' - u|` = `r sprintf("%.3f", sobol_warp_du)` vs. `r sprintf("%.3f", sobol_route_du)` for `"routing"`) and absorbs the empty NW and SE corners through vertical moves in $v$.
-For polygons whose width varies strongly along $u$, `"warp"` shifts $u$ as well.
-The comparison above describes this strip only: the mapping is not guaranteed to preserve the order of the coordinates (@sec-alg-warp).
+More revealing is *how* points move.
+Although this diagonal strip is symmetric, with the same nearly uniform marginal area distribution along both $u$ and $v$, `"warp"` splits on $u$ *first* and on $v$ *second* (conditionally within the chosen $u$-half; @sec-alg-warp).
+As a result, `"warp"` barely shifts $u$ (`Mean |u' - u|` = `r sprintf("%.3f", sobol_warp_du)` vs. `r sprintf("%.3f", sobol_route_du)` for `"routing"`) and absorbs the empty NW and SE corners through vertical moves in $v$; if the split order were reversed, the displacement arrows would run horizontally along $u$ instead.
+For polygons whose area is unevenly distributed along $u$, `"warp"` shifts $u$ substantially as well.
+Either way, the pattern above is specific to this strip, and the hierarchical mapping is not guaranteed to preserve coordinate order (@sec-alg-warp).
 
 ### Extending a sample and replacing inaccessible sites {#sec-oversample}
 
@@ -1215,56 +1294,60 @@ make_square_wkb <- function(u0, v0, side) {
 }
 
 master <- c(0, 0, 1, 1)
-ref_unit <- energy_reference(make_square_wkb(0, 0, 1), m = 2^12)
 
-sq_bench <- do.call(rbind, lapply(c(0, 2, 4, 6, 8), function(k) {
-  side <- 0.5^k
-  wkb <- make_square_wkb(0, 0, side)
+sq_bench <- cached("sq_bench", {
+  ref_unit <- energy_reference(make_square_wkb(0, 0, 1), m = 2^12)
 
-  run_one <- function(fn) {
-    b <- bench::mark(
-      s <- fn(
-        wkb, n = 32, seed = 123151, master_bbox = master,
-        algorithm = "acceptance sampling"
-      ),
-      iterations = 1, memory = FALSE
+  do.call(rbind, lapply(c(0, 2, 4, 6, 8), function(k) {
+    side <- 0.5^k
+    wkb <- make_square_wkb(0, 0, side)
+
+    run_one <- function(fn) {
+      b <- bench::mark(
+        s <- fn(
+          wkb, n = 32, seed = 123151, master_bbox = master,
+          algorithm = "acceptance sampling"
+        ),
+        iterations = 5, memory = FALSE, check = FALSE
+      )
+      pts <- data.frame(lon = s$lon / side, lat = s$lat / side)
+      list(
+        scanned = attr(s, "indices_scanned"),
+        ed = energy_balance(pts, ref_unit),
+        time = b$median
+      )
+    }
+
+    r_srs   <- run_one(sample_srs)
+    r_grts  <- run_one(sample_grts)
+    r_sobol <- run_one(sample_sobol)
+
+    data.frame(
+      step = k,
+      fill_ratio = side^2,
+      `scanned (Sobol)` = r_sobol$scanned,
+      `ED (SRS)` = r_srs$ed,
+      `ED (GRTS)` = r_grts$ed,
+      `ED (Sobol)` = r_sobol$ed,
+      `time (GRTS)` = r_grts$time,
+      `time (Sobol)` = r_sobol$time,
+      check.names = FALSE
     )
+  }))
+})
 
-    pts <- data.frame(lon = s$lon / side, lat = s$lat / side)
-    list(
-      scanned = attr(s, "indices_scanned"),
-      ed = energy_balance(pts, ref_unit),
-      time = b$median
-    )
-  }
-
-  r_srs   <- run_one(sample_srs)
-  r_grts  <- run_one(sample_grts)
-  r_sobol <- run_one(sample_sobol)
-
-  data.frame(
-    step = k,
-    fill_ratio = side^2,
-    `scanned (Sobol)` = r_sobol$scanned,
-    `ED (SRS)` = r_srs$ed,
-    `ED (GRTS)` = r_grts$ed,
-    `ED (Sobol)` = r_sobol$ed,
-    `time (GRTS)` = r_grts$time,
-    `time (Sobol)` = r_sobol$time,
-    check.names = FALSE
-  )
-}))
-
-knitr::kable(sq_bench, digits = c(0, 5, 0, 3, 3, 3))
+knitr::kable(sq_bench, digits = c(0, 5, 0, 3, 3, 3, 3, 3))
 ```
+
+At the smallest fill ratio of the table the virtual scan covers `r fmt_sci(max(sq_bench[["scanned (Sobol)"]]))` indices, which took `r tail(sq_bench[["time (GRTS)"]], 1)` for GRTS, and `r tail(sq_bench[["time (Sobol)"]], 1)` for Sobol.
+That is still far below the $2^{32}$ indices of Sobol: for $n = 32$ the cost guard of $10^9$ evaluated candidates is only reached at fill ratios of order $3 \times 10^{-8}$, for smaller polygons the index plan of GRTS extends the range in which acceptance sampling is feasible.
 
 ### Narrowing diagonal strip: non-compact domain
 
-@tbl-diagonal-strip tracks scan cost, spatial balance (averaged over 25 seeds to smooth out single-seed noise), and master-sample point overlap on a thin diagonal strip across three shrinking widths ($n = 64$, fill ratios $\approx 1/32, 1/64, 1/128$).
-
-At $n = 64 = 2^6$, one block of a $(0, 2)$-net or $8 \times 8$ GRTS grid places one candidate in every cell of area $1/64$.
-Once a diagonal strip narrows to area $1/64$ or smaller, `"acceptance sampling"` must scan across multiple blocks of 64 indices, slicing obliquely through many separate cells; its energy distance rises toward the SRS baseline, while still preserving exact point overlap (`shared`) with wider enclosing strips.
-`"warp"` and `"routing"` avoid rejection completely (`scanned = 64`) and keep energy distance well below SRS for both GRTS and Sobol, trading away cross-polygon master-sample overlap (`shared = 0`).
+@tbl-diagonal-strip tracks scan cost, spatial balance, and master-sample overlap on a diagonal strip of three widths ($n = 64$, fill ratios $\approx 1/32$, $1/64$ and $1/128$).
+`scanned` is the virtual scan length for acceptance sampling and $n$ for warp and routing.
+`Mean ED` is the energy distance averaged over 25 seeds, and `ED / SRS` divides it by the value of SRS with the same algorithm (acceptance sampling or routing): a ratio below 1 means a more even spread than independent points.
+`shared` counts the points that coincide with those of the widest strip (seed 12561), which is the master-sample property.
 
 ```{r}
 #| label: tbl-diagonal-strip
@@ -1288,53 +1371,98 @@ strip_combos <- list(
   list(seq = "Sobol", fn = sample_sobol, alg = "routing")
 )
 
-wkb_widest <- make_strip_wkb(ws[1])
-widest_refs <- lapply(strip_combos, function(cb) {
-  cb$fn(
-    wkb_widest, n = n_strip, seed = 12561,
-    master_bbox = master, algorithm = cb$alg
-  )
-})
-
-strip_bench <- do.call(rbind, lapply(ws, function(w) {
-  wkb_s <- make_strip_wkb(w)
-  ref_pts <- energy_reference(wkb_s, m = 2^12)
-
-  do.call(rbind, lapply(seq_along(strip_combos), function(idx) {
-    cb <- strip_combos[[idx]]
-    s0 <- cb$fn(
-      wkb_s, n = n_strip, seed = 12561,
+strip_bench <- cached("strip_bench", {
+  wkb_widest <- make_strip_wkb(ws[1])
+  widest_refs <- lapply(strip_combos, function(cb) {
+    cb$fn(
+      wkb_widest, n = n_strip, seed = 12561,
       master_bbox = master, algorithm = cb$alg
     )
-    s_wide <- widest_refs[[idx]]
-    n_shared <- sum(
-      paste(s0$lon, s0$lat) %in% paste(s_wide$lon, s_wide$lat)
-    )
-    mean_ed <- mean(vapply(1:25, function(sd) {
-      s <- cb$fn(
-        wkb_s, n = n_strip, seed = 12500 + sd,
+  })
+
+  do.call(rbind, lapply(ws, function(w) {
+    wkb_s <- make_strip_wkb(w)
+    ref_pts <- energy_reference(wkb_s, m = 2^12)
+
+    do.call(rbind, lapply(seq_along(strip_combos), function(idx) {
+      cb <- strip_combos[[idx]]
+      s0 <- cb$fn(
+        wkb_s, n = n_strip, seed = 12561,
         master_bbox = master, algorithm = cb$alg
       )
-      energy_balance(data.frame(lon = s$lon, lat = s$lat), ref_pts)
-    }, numeric(1)))
+      s_wide <- widest_refs[[idx]]
+      n_shared <- sum(
+        paste(s0$lon, s0$lat) %in% paste(s_wide$lon, s_wide$lat)
+      )
+      mean_ed <- mean(vapply(1:25, function(sd) {
+        s <- cb$fn(
+          wkb_s, n = n_strip, seed = 12500 + sd,
+          master_bbox = master, algorithm = cb$alg
+        )
+        energy_balance(data.frame(lon = s$lon, lat = s$lat), ref_pts)
+      }, numeric(1)))
 
-    data.frame(
-      fill_ratio = round(2 * w - w^2, 4),
-      Sequence = cb$seq,
-      Algorithm = cb$alg,
-      scanned = attr(s0, "indices_scanned"),
-      `Mean ED` = mean_ed,
-      shared = n_shared,
-      check.names = FALSE
-    )
+      data.frame(
+        fill_ratio = round(2 * w - w^2, 4),
+        Sequence = cb$seq,
+        Algorithm = cb$alg,
+        scanned = attr(s0, "indices_scanned"),
+        `Mean ED` = mean_ed,
+        shared = n_shared,
+        check.names = FALSE
+      )
+    }))
   }))
-}))
+})
+
+# energy distance relative to SRS with the same algorithm
+srs_ed <- with(
+  strip_bench[strip_bench$Sequence == "SRS", ],
+  setNames(`Mean ED`, paste(fill_ratio, Algorithm))
+)
+ref_alg <- ifelse(
+  strip_bench$Algorithm == "acceptance sampling",
+  "acceptance sampling",
+  "routing"
+)
+strip_bench$`ED / SRS` <-
+  strip_bench$`Mean ED` / srs_ed[paste(strip_bench$fill_ratio, ref_alg)]
 
 knitr::kable(strip_bench, digits = 3)
 ```
 
-**In short:** Compact sub-domains only increase scan effort under acceptance sampling (which the GRTS index plan largely eliminates) without harming spatial balance.
-Thin, oblique sub-domains degrade acceptance-sampling balance once domain area falls near or below $1/n$ of the bounding box; `"warp"` and `"routing"` maintain strong balance there at zero rejection cost.
+```{r}
+#| label: strip-stats
+#| include: false
+
+# ED / SRS of a combination at the widest (TRUE) or narrowest (FALSE) strip
+ratio_of <- function(seq, alg, widest) {
+  d <- strip_bench[strip_bench$Sequence == seq & strip_bench$Algorithm == alg, ]
+  d <- d[order(d$fill_ratio), ]
+  if (widest) tail(d[["ED / SRS"]], 1) else head(d[["ED / SRS"]], 1)
+}
+narrow <- strip_bench$fill_ratio < max(strip_bench$fill_ratio)
+shared_other <- strip_bench$shared[
+  strip_bench$Algorithm != "acceptance sampling" & narrow
+]
+shared_acc <- strip_bench$shared[
+  strip_bench$Algorithm == "acceptance sampling" & narrow
+]
+```
+
+Read per algorithm, the table gives the following (energy distance relative to SRS, widest to narrowest strip):
+
+- **Acceptance sampling:** GRTS `r fmt(ratio_of("GRTS", "acceptance sampling", TRUE))` to `r fmt(ratio_of("GRTS", "acceptance sampling", FALSE))`, Sobol `r fmt(ratio_of("Sobol", "acceptance sampling", TRUE))` to `r fmt(ratio_of("Sobol", "acceptance sampling", FALSE))`.
+- **Warp:** GRTS `r fmt(ratio_of("GRTS", "warp", TRUE))` to `r fmt(ratio_of("GRTS", "warp", FALSE))`, Sobol `r fmt(ratio_of("Sobol", "warp", TRUE))` to `r fmt(ratio_of("Sobol", "warp", FALSE))`.
+- **Routing:** GRTS `r fmt(ratio_of("GRTS", "routing", TRUE))` to `r fmt(ratio_of("GRTS", "routing", FALSE))`, Sobol `r fmt(ratio_of("Sobol", "routing", TRUE))` to `r fmt(ratio_of("Sobol", "routing", FALSE))`.
+
+Acceptance sampling keeps those points of the bounding-box sequence that fall inside the strip.
+The thinner and more oblique the strip, the fewer cells of the sequence's net lie completely inside it, so less of the stratification is inherited; this is the likely reason for the pattern above, but it is not tested separately here.
+Warp and routing need no rejection and the table shows how much of the balance they retain (`scanned` is $n$).
+For the master-sample property, acceptance sampling shares `r rng_txt(shared_acc, 0)` of the $n$ points with the widest strip at the narrower widths (exactly those that lie in both strips, with identical coordinates and `rank`), whereas warp and routing share none.
+
+**In short:** For a compact square, @tbl-fill-ratio shows how the scan length and the run-time grow with $n / \text{fill}$ and what the GRTS index plan changes, next to the energy distance of a single seed.
+For a thin oblique strip, @tbl-diagonal-strip gives the loss of balance under acceptance sampling and what warp and routing retain, for this strip and these sample sizes.
 
 ## Efficiency and inference compared to simple random sampling {#sec-efficiency}
 
@@ -1355,12 +1483,23 @@ Because real environmental variables vary in different ways, we evaluate all com
 3. **Rotated gradient ($45^\circ$):** $f_3(u, v) = (u + v)/\sqrt{2} + 0.15\sin\!\big(\pi(u + v)\big)$, varying along the strip's diagonal axis.
 4. **Patchy surface:** $f_4(u, v) = \sin^2(4\pi u)\cos^2(4\pi v) + 0.3\exp\!\big(-((u - 0.7)^2 + (v - 0.7)^2)/0.01\big)$, combining local periodic patches with a sharp hotspot.
 
-To ensure the reference mean (`truth`) never introduces an artificial floor at large $n$, each surface's true domain mean is computed from an independent $2^{18}$-point `"warp"` quadrature using a dedicated reference seed (`seed = 999999`) disjoint from all replicate seeds, for sample sizes $n \in \{2^3, \dots, 2^{11}\}$ across 128 replicates.
+```{r}
+#| label: eff-params
+#| include: false
+
+strip_w_eff <- 0.3
+ns_eff <- 2^(3:10)
+n_max_eff <- max(ns_eff)
+reps_eff <- 64
+```
+
+Each design is evaluated for sample sizes $n = 2^3, \dots, 2^{`r log2(max(ns_eff))`}$ from `r reps_eff` independent replicates (seeds `1` to `r reps_eff`), using the first $n$ points of one sample of size $2^{`r log2(max(ns_eff))`}$ (all sequences are prefix stable).
+The reference mean (`truth`) of every surface is estimated from an independent $2^{18}$-point `"warp"` sample with a dedicated seed (`seed = 999999`); a second reference with another seed is used below to check that its error does not limit the RMSE at large $n$.
 
 ```{r}
 #| label: efficiency-surfaces
 
-strip_eff <- make_strip_wkb(w = 0.3)
+strip_eff <- make_strip_wkb(w = strip_w_eff)
 
 surfaces <- list(
   `1. Smooth Gaussian` = function(u, v) {
@@ -1378,49 +1517,56 @@ surfaces <- list(
   }
 )
 
-# High-precision reference quadrature on equal-area domain (independent seed)
-ref_quad <- sample_sobol(strip_eff, n = 2^18, seed = 999999, algorithm = "warp")
-truths <- vapply(
-  surfaces,
-  function(f) mean(f(ref_quad$lon, ref_quad$lat)),
-  numeric(1)
-)
-
-ns_eff <- 2^(3:10)
-n_max_eff <- max(ns_eff)
-reps_eff <- 64
-
 variants_eff <- list(
   `SRS / routing` =
     function(sd) sample_srs(strip_eff, n_max_eff, sd, algorithm = "routing"),
   `Sobol / acceptance` =
-    function(sd) sample_sobol(strip_eff, n_max_eff, sd, algorithm = "acceptan"),
+    function(sd) {
+      sample_sobol(strip_eff, n_max_eff, sd, algorithm = "acceptance sampling")
+    },
   `Sobol / warp` =
     function(sd) sample_sobol(strip_eff, n_max_eff, sd, algorithm = "warp"),
   `Sobol / routing` =
     function(sd) sample_sobol(strip_eff, n_max_eff, sd, algorithm = "routing"),
   `GRTS / acceptance` =
-    function(sd) sample_grts(strip_eff, n_max_eff, sd, algorithm = "acceptanc"),
+    function(sd) {
+      sample_grts(strip_eff, n_max_eff, sd, algorithm = "acceptance sampling")
+    },
   `GRTS / warp` =
     function(sd) sample_grts(strip_eff, n_max_eff, sd, algorithm = "warp"),
   `GRTS / routing` =
     function(sd) sample_grts(strip_eff, n_max_eff, sd, algorithm = "routing")
 )
 
-eff_all <- do.call(rbind, lapply(names(variants_eff), function(vname) {
-  # Draw each replicate sample once and evaluate all 4 surfaces on it
-  err_by_surf <- lapply(
-    surfaces,
-    function(f) matrix(0, nrow = length(ns_eff), ncol = reps_eff)
-  )
-  for (r in seq_len(reps_eff)) {
-    smp <- variants_eff[[vname]](r)
-    for (sname in names(surfaces)) {
-      vals <- surfaces[[sname]](smp$lon, smp$lat)
-      est <- (cumsum(vals) / seq_len(n_max_eff))[ns_eff]
-      err_by_surf[[sname]][, r] <- est - truths[[sname]]
+reference_mean <- function(seed) {
+  ref <- sample_sobol(strip_eff, n = 2^18, seed = seed, algorithm = "warp")
+  vapply(surfaces, function(f) mean(f(ref$lon, ref$lat)), numeric(1))
+}
+
+# Errors of the sample mean: for every design and surface a matrix with one
+# row per sample size and one column per replicate.
+eff_res <- cached("efficiency", {
+  truths <- reference_mean(999999)
+  truths2 <- reference_mean(999998)
+  err <- lapply(names(variants_eff), function(vname) {
+    out <- lapply(surfaces, function(f) {
+      matrix(0, nrow = length(ns_eff), ncol = reps_eff)
+    })
+    for (r in seq_len(reps_eff)) {
+      smp <- variants_eff[[vname]](r)
+      for (sname in names(surfaces)) {
+        vals <- surfaces[[sname]](smp$lon, smp$lat)
+        est <- (cumsum(vals) / seq_len(n_max_eff))[ns_eff]
+        out[[sname]][, r] <- est - truths[[sname]]
+      }
     }
-  }
+    out
+  })
+  names(err) <- names(variants_eff)
+  list(truths = truths, truths2 = truths2, err = err)
+})
+
+eff_all <- do.call(rbind, lapply(names(variants_eff), function(vname) {
   do.call(rbind, lapply(names(surfaces), function(sname) {
     data.frame(
       surface = sname,
@@ -1428,7 +1574,7 @@ eff_all <- do.call(rbind, lapply(names(variants_eff), function(vname) {
       variant = vname,
       family = sub(" /.*", "", vname),
       algo = sub(".* / ", "", vname),
-      rmse = sqrt(rowMeans(err_by_surf[[sname]]^2))
+      rmse = sqrt(rowMeans(eff_res$err[[vname]][[sname]]^2))
     )
   }))
 }))
@@ -1437,17 +1583,24 @@ srs_base <- subset(eff_all, variant == "SRS / routing", c(surface, n, rmse))
 names(srs_base)[3] <- "rmse_srs"
 eff_all <- merge(eff_all, srs_base, by = c("surface", "n"))
 eff_all$efficiency <- eff_all$rmse_srs / eff_all$rmse
+
+# Does the error of the reference mean limit the RMSE? Compare two
+# independent references with the smallest RMSE of any design.
+min_rmse <- tapply(eff_all$rmse, eff_all$surface, min)[names(surfaces)]
+ref_ratio <- abs(eff_res$truths - eff_res$truths2) / min_rmse
 ```
+
+Two independent reference means differ by at most `r fmt(100 * max(ref_ratio), 1)`% of the smallest RMSE of any design on any surface, so the error of the reference `r if (max(ref_ratio) < 0.1) "is negligible" else "is not negligible; increase the size of the reference sample"` here.
 
 ```{r}
 #| label: fig-efficiency
 #| fig-cap: "Four test response surfaces on the w = 0.3 diagonal strip (top)
 #|  and relative efficiency RMSE_SRS / RMSE versus sample size n on log-log
-#|  axes (bottom, 64 replicates)."
+#|  axes (bottom)."
 #| fig-alt: "Top row shows four heatmaps on a diagonal strip (Gaussian,
 #|  horizontal gradient, diagonal gradient, patchy). Bottom row shows log-log
-#|  efficiency curves rising above 1 for all balanced samplers, with Sobol/warp
-#|  highest on the axis-aligned and smooth surfaces."
+#|  efficiency curves of the six balanced designs relative to SRS, one panel
+#|  per surface."
 #| fig-width: 11
 #| fig-height: 6.4
 #| out-width: "100%"
@@ -1492,108 +1645,304 @@ p_bot <- ggplot(
 p_top / p_bot + plot_layout(heights = c(1, 1.35))
 ```
 
-@tbl-exponents reports the empirical RMSE convergence exponent $\hat{\alpha}$ fitted by log–log regression ($\log \text{RMSE} = c - \hat{\alpha}\log n$ over $n = 2^4 \dots 2^{10}$), where SRS has theoretical exponent $\alpha = 0.50$.
+@tbl-exponents reports the fitted RMSE convergence exponent $\hat{\alpha}$ (least-squares slope of $\log \text{RMSE}$ on $\log n$ over $n = 2^4, \dots, 2^{`r log2(max(ns_eff))`}$), with its bootstrap standard error in brackets; SRS has theoretical exponent $\alpha = 0.50$.
+The standard error comes from resampling the `r reps_eff` replicates 200 times.
+It measures Monte Carlo error only, not the effect of the choice of polygon, response surfaces or range of $n$.
 
 ```{r}
 #| label: tbl-exponents
-#| tbl-cap: "Empirical RMSE convergence exponents alpha (where RMSE ~ n^-alpha;
-#|  SRS benchmark is 0.50) fitted over n = 16 to 1024 across the four surfaces."
+#| tbl-cap: "Fitted RMSE convergence exponent alpha (RMSE ~ n^-alpha; SRS
+#|  benchmark 0.50) with bootstrap standard error in brackets, for the four
+#|  surfaces."
 
-fit_sub <- subset(eff_all, n >= 16)
-variants_ord <- names(variants_eff)
-surfs_ord <- names(surfaces)
+alpha_fit <- function(rmse, n) -coef(lm(log(rmse) ~ log(n)))[[2]]
+fit_n <- ns_eff >= 16
 
-exp_mat <- sapply(surfs_ord, function(sname) {
-  vapply(variants_ord, function(vname) {
-    d <- subset(fit_sub, surface == sname & variant == vname)
-    -coef(lm(log(rmse) ~ log(n), data = d))[["log(n)"]]
-  }, numeric(1))
+alpha_boot <- function(err, b = 200) {
+  est <- alpha_fit(sqrt(rowMeans(err^2))[fit_n], ns_eff[fit_n])
+  bs <- replicate(b, {
+    idx <- sample.int(ncol(err), replace = TRUE)
+    alpha_fit(sqrt(rowMeans(err[, idx, drop = FALSE]^2))[fit_n], ns_eff[fit_n])
+  })
+  c(est = est, se = sd(bs))
+}
+
+set.seed(2026)
+ab <- lapply(names(variants_eff), function(v) {
+  vapply(
+    names(surfaces), function(s) alpha_boot(eff_res$err[[v]][[s]]), numeric(2)
+  )
 })
+names(ab) <- names(variants_eff)
+exp_mat <- t(vapply(ab, function(m) m["est", ], numeric(length(surfaces))))
+se_mat <- t(vapply(ab, function(m) m["se", ], numeric(length(surfaces))))
 
-sobol_warp_ax <- exp_mat["Sobol / warp", "2. Axis-aligned gradient"]
-grts_warp_ax  <- exp_mat["GRTS / warp", "2. Axis-aligned gradient"]
-
-knitr::kable(exp_mat, digits = 2)
+knitr::kable(
+  matrix(
+    sprintf("%.2f (%.2f)", exp_mat, se_mat),
+    nrow = nrow(exp_mat), dimnames = dimnames(exp_mat)
+  ),
+  align = "r"
+)
 ```
 
 ```{r}
-#| label: fmt-helper
+#| label: exp-stats
 #| include: false
-fmt <- function(x) sprintf("%.2f", x)
-fmt_range <- function(x) paste0(fmt(min(x)), "\\text{--}", fmt(max(x)))
 
 bal_rows <- setdiff(rownames(exp_mat), "SRS / routing")
-smooth_cols <- 1:3
+srs_a <- exp_mat["SRS / routing", ]
+srs_se <- se_mat["SRS / routing", ]
+beats <- sweep(exp_mat[bal_rows, ], 2, srs_a) >
+  2 * sqrt(sweep(se_mat[bal_rows, ]^2, 2, srs_se^2, "+"))
+
+best <- apply(exp_mat, 2, function(x) rownames(exp_mat)[which.max(x)])
+margin <- apply(exp_mat, 2, function(x) {
+  s <- sort(x, decreasing = TRUE)
+  s[1] - s[2]
+})
+n_sobol_warp <- sum(best == "Sobol / warp")
+best_txt <- paste0(
+  sub("^[0-9]\\. ", "", names(best)), " (", best, ")", collapse = "; "
+)
+
+axis_s <- "2. Axis-aligned gradient"
+algs <- c(warp = "warp", acceptance = "acceptance", routing = "routing")
+d_axis <- vapply(algs, function(a) {
+  exp_mat[paste("Sobol /", a), axis_s] - exp_mat[paste("GRTS /", a), axis_s]
+}, numeric(1))
+se_axis <- vapply(algs, function(a) {
+  sqrt(
+    se_mat[paste("Sobol /", a), axis_s]^2 + se_mat[paste("GRTS /", a), axis_s]^2
+  )
+}, numeric(1))
+axis_txt <- paste0(names(d_axis), " ", fmt(d_axis), collapse = ", ")
+
+patchy_s <- "4. Patchy surface"
+patchy_by_alg <- vapply(algs, function(a) {
+  mean(exp_mat[paste(c("Sobol /", "GRTS /"), a), patchy_s])
+}, numeric(1))
+patchy_txt <- paste0(
+  names(patchy_by_alg), " ", fmt(patchy_by_alg), collapse = ", "
+)
 ```
 
-Four patterns stand out across @fig-efficiency and @tbl-exponents:
+All statements below refer to this strip, these four surfaces and $n \le 2^{`r log2(max(ns_eff))`}$.
+Differences of about two standard errors or less (the standard error of a single exponent is typically `r fmt(median(se_mat))`) should not be interpreted.
 
-- **Every balanced design substantially outperforms SRS ($\alpha \approx `r fmt_range(exp_mat["SRS / routing", ])`$):** Across all six sequence-and-algorithm combinations and all four surfaces, empirical convergence rates jump to $\alpha \in [`r fmt(min(exp_mat[bal_rows, ]))`, `r fmt(max(exp_mat[bal_rows, ]))`]$, translating into large and growing precision gains as $n$ increases.
-- **`Sobol / warp` is in a class of its own ($\alpha \approx `r fmt_range(exp_mat["Sobol / warp", smooth_cols])`$ on smooth surfaces, $`r fmt(exp_mat["Sobol / warp", 4])`$ on patchy):** Pairing Sobol's 2D $(0, 2)$-net stratification (@sec-balance) with `"warp"`'s smooth, non-crossing 2D deformation (@sec-displacement) avoids polygon-boundary clipping and preserves stratification along both axes.
-As a result, `Sobol / warp` achieves the fastest convergence on every single surface—including the rotated gradient ($\alpha = `r fmt(exp_mat["Sobol / warp", 3])`$) and the smooth Gaussian ($\alpha = `r fmt(exp_mat["Sobol / warp", 1])`$), where `GRTS / warp` reaches $`r fmt(exp_mat["GRTS / warp", 3])`$ and $`r fmt(exp_mat["GRTS / warp", 1])`$.
-- **Boundary clipping equalizes Sobol and GRTS under `"acceptance sampling"` and `"routing"`:** Because the $w = 0.3$ diagonal strip cuts obliquely across the unit square's dyadic rectangles, `"acceptance sampling"` loses Sobol's full-strip advantage at the boundary ($\alpha = `r fmt_range(exp_mat["Sobol / acceptance", smooth_cols])`$ for Sobol vs. $`r fmt_range(exp_mat["GRTS / acceptance", smooth_cols])`$ for GRTS on the three smooth surfaces).
-Likewise, folding coordinates onto a 1D Morton curve in `"routing"` puts Sobol and GRTS on virtually identical footing across all four surfaces ($\alpha = `r fmt_range(exp_mat[c("Sobol / routing", "GRTS / routing"), ])`$).
-- **Local 2D geometry matters on patchy surfaces:** On **4. Patchy surface**, where correlation is local and isotropic rather than a global trend, avoiding long cross-domain jumps matters most: `"warp"` ($`r fmt(exp_mat["Sobol / warp", 4])`$ Sobol, $`r fmt(exp_mat["GRTS / warp", 4])`$ GRTS) and `"acceptance sampling"` ($`r fmt(exp_mat["Sobol / acceptance", 4])`$ Sobol, $`r fmt(exp_mat["GRTS / acceptance", 4])`$ GRTS) both outperform 1D `"routing"` ($`r fmt(exp_mat["Sobol / routing", 4])`$ Sobol, $`r fmt(exp_mat["GRTS / routing", 4])`$ GRTS), which shifts points across empty quadrants along the Morton curve.
+- **Balanced designs against SRS.**
+SRS fits $\hat{\alpha}$ between `r rng_txt(srs_a)`, as expected for $n^{-1/2}$.
+The six balanced designs fit values between `r rng_txt(exp_mat[bal_rows, ])`, and `r sum(beats)` of the `r length(beats)` combinations of design and surface exceed SRS by more than two combined standard errors.
+- **Steepest design per surface.**
+The highest fitted exponent is reached by `r best_txt`.
+`Sobol / warp` is highest on `r n_sobol_warp` of the four surfaces; its lead over the second-best design ranges from `r fmt(min(margin))` to `r fmt(max(margin))`.
+- **Axis-aligned gradient: Sobol minus GRTS.**
+The difference of the fitted exponents on the axis-aligned gradient is `r axis_txt` (standard error about `r fmt(median(se_axis))`).
+The stratification of thin strips (@sec-balance) predicts a positive difference on this surface; the numbers show how much of it remains once the sequence is fitted to the strip.
+- **Algorithms on the patchy surface.**
+Averaged over both sequences, the fitted exponents on the patchy surface are `r patchy_txt`.
+Warp moved points least in @sec-displacement; comparing algorithms within a sequence shows whether that translates into faster convergence here.
 
 ### Inference and variance estimation {#sec-inference}
 
-Every sequence-and-algorithm combination in `sbsampling` selects locations with
-uniform inclusion density $\pi(\mathbf{x}) = n / A$ per unit of ellipsoidal
-surface area $A$.
-Consequently, the **Hájek (sample mean) estimator** of the domain mean
-$\mu = A^{-1}\int_D y(\mathbf{x})\,\mathrm{d}\mathbf{x}$ is simply the
-**unweighted mean** $\hat{\mu} = n^{-1}\sum_{j=1}^n y(\mathbf{x}_j)$, and
-$A\,\hat{\mu}$ estimates the domain total.
-(Because `"warp"` and `"routing"` have strictly fixed sample size $n$, the
-Hájek and continuous Horvitz–Thompson [Cordy 1993] estimators coincide
-identically; under `"acceptance sampling"`, stopping after $n$ accepted points
-fixes the realised sample size so $\hat{\mu}$ acts as the location-invariant
-Hájek ratio estimator without needing $A$.)
+Every sequence-and-algorithm combination selects locations with uniform inclusion density $\pi(\mathbf{x}) = n / A$ per unit of ellipsoidal surface area, where $A$ is the area of the sampled domain.
+The design-unbiased (Horvitz–Thompson) estimator of the domain mean $\mu = A^{-1}\int_D y(\mathbf{x})\,\mathrm{d}\mathbf{x}$ is therefore the unweighted sample mean $\hat{\mu} = n^{-1}\sum_{j=1}^n y(\mathbf{x}_j)$, and $A\,\hat{\mu}$ estimates the domain total.
+If the polygon extends beyond `master_bbox`, the inference refers to the part inside the box (@sec-master-bbox).
 
-Estimating the *sampling variance* of $\hat{\mu}$ from a single spatially
-balanced sample requires more care, because many joint inclusion densities
-$\pi(\mathbf{x}, \mathbf{x}')$ at short distances are near or equal to zero, so
-no strictly design-unbiased variance estimator exists (Grafström and Schelin
-2014):
+Estimating the *variance* of $\hat{\mu}$ from a single spatially balanced sample is harder.
+Points that are close together are (almost) never in the same sample, so the joint inclusion density of nearby points is (almost) zero, and no design-unbiased variance estimator exists (Grafström and Schelin 2014).
+Three practical routes exist:
 
-- **Why the SRS variance estimator $s^2 / n$ overestimates variance:**
-  As in classical systematic sampling (Knottnerus 2003), spreading the $n$
-  points evenly across a spatially autocorrelated surface induces a **negative
-  intra-sample (intraclass) correlation** $\rho_{\text{intra}} < 0$ across the
-  sample as a whole: when some points fall in high-response areas, spatial
-  balance forces the remaining points into low-response areas.
-  Because $\operatorname{Var}(\hat{\mu}) = (\sigma^2 / n)[1 + (n - 1)\rho_{\text{intra}}]$
-  while $\mathbb{E}[s^2] = \sigma^2(1 - \rho_{\text{intra}})$, the naive SRS
-  formula $s^2 / n = [n(n - 1)]^{-1}\sum_{j=1}^n (y_j - \hat{\mu})^2$
-  overestimates the true variance on smooth or autocorrelated surfaces—producing
-  safe, conservative confidence intervals that can be several times wider than
-  necessary (@fig-efficiency).
+1. **The SRS formula** $s^2 / n$.
+It ignores that the points are spread evenly.
+If the response is spatially autocorrelated, a spread-out sample has a smaller variance than an i.i.d. sample, so $s^2 / n$ is expected to overstate it.
+2. **Local-neighbour estimators.**
+Because balance removes the large-scale variation between regions, mainly the variation between neighbouring sample points contributes to $\operatorname{Var}(\hat{\mu})$.
+The nearest-neighbour difference estimator $\widehat{V}_{\text{nn}} = (2n^2)^{-1}\sum_j (y_j - y_{\text{nn}(j)})^2$ and a local-mean estimator that compares each $y_j$ with the inverse-distance-weighted mean of its $k$ nearest neighbours (in the spirit of Stevens and Olsen 2003) are two examples.
+These estimators were developed for finite-population designs such as GRTS; we know of no proof that they are valid for scrambled Sobol or continuous GRTS samples, so we check them by simulation below.
+3. **Replication.**
+Every sequence is randomised by its seed, so $R$ independent seeds give $R$ independent, unbiased estimates $\hat{\mu}_1, \dots, \hat{\mu}_R$, and the sample variance of these divided by $R$ is a design-unbiased variance estimate of their mean.
+This is the standard route in randomised quasi-Monte Carlo (Pharr et al. 2023).
+In a survey it costs either $R$ complete samples or $R$ sub-samples of size $n / R$, each less balanced than one sample of size $n$.
+We use replication as the reference in the simulation.
 
-- **Local neighbourhood variance estimators:**
-  Because spatial balance eliminates broad-scale variation between regions,
-  only fine-scale variation *between neighbouring sample points* contributes to
-  $\operatorname{Var}(\hat{\mu})$.
-  Two established estimators exploit this directly using only the realised
-  coordinates and inclusion probabilities:
-  1. **Nearest-neighbour / local-difference estimator (Grafström and Schelin 2014):**
-     implemented in `BalancedSampling::vsb(probs = rep(n / A, n), ys = y, xs = coords)`
-     (dividing the returned total-variance estimate by $A^2$, or passing
-     `probs = rep(1, n)` and dividing by $n^2$).
-     In its simplest 1-nearest-neighbour form for equal probabilities,
-     $\widehat{\operatorname{Var}}(\hat{\mu}) = (2n^2)^{-1}\sum_{j=1}^n (y_j - y_{\text{nn}(j)})^2$,
-     which is guaranteed non-negative and can even be evaluated directly from
-     great-circle nearest neighbours without projecting `(lon, lat)`.
-  2. **Local-mean variance estimator (Stevens and Olsen 2003):**
-     contrasts each observation against an inverse-distance-weighted local mean
-     of its four nearest spatial neighbours, cancelling local linear trends
-     even more effectively than single-neighbour differences.
-     In R, pass the sample as a projected planar `sf` object (with `weight = A / n`,
-     or `weight = 1 / n` for the mean) to `spsurvey::cont_analysis()`, which
-     computes the local-mean standard error (`vartype = "Local"`, the default)
-     for GRTS, BAS, and Sobol designs alike (Robertson et al. 2018).
+The functions below implement the first two routes for the planar coordinates of a sample (here longitude and latitude in a small domain).
+`BalancedSampling::vsb()` implements the estimator of Grafström and Schelin (2014) for a *finite* frame, with inclusion probabilities `probs` and $k$ nearest neighbours (default 3); `spsurvey::cont_analysis()` offers the local-neighbourhood estimator of Stevens and Olsen for GRTS samples (see its documentation).
+Both expect inclusion *probabilities* of a finite population, not the inclusion density of a continuous domain, which is why we implement the estimators directly.
 
-**In short:** Balanced designs converge at $O(n^{-\alpha})$ with $\alpha$ well above SRS's $0.50$—especially `Sobol / warp`.
-Estimate domain means with the plain sample mean, and use a local-neighbourhood variance estimator rather than $s^2 / n$ to capture the precision gain in confidence intervals.
+```{r}
+#| label: variance-helpers
+#| echo: true
+
+# Variance estimators of the sample mean. y: responses, d: matrix of
+# distances between the sample points (diagonal set to Inf).
+var_srs <- function(y) var(y) / length(y)
+
+var_nn <- function(y, d) {
+  j <- max.col(-d, ties.method = "first") # nearest neighbour of every point
+  sum((y - y[j])^2) / (2 * length(y)^2)
+}
+
+var_localmean <- function(y, d, k = 4) {
+  n <- length(y)
+  nb <- t(vapply(seq_len(n), function(i) order(d[i, ])[seq_len(k)], integer(k)))
+  r2 <- vapply(seq_len(n), function(i) {
+    w <- 1 / d[i, nb[i, ]]
+    w <- w / sum(w)
+    (y[i] - sum(w * y[nb[i, ]]))^2 / (1 + sum(w^2))
+  }, numeric(1))
+  sum(r2) / n^2
+}
+```
+
+```{r}
+#| label: variance-params
+#| include: false
+
+n_var <- 256
+reps_var <- 200
+var_designs <- names(variants_eff)
+```
+
+We compare the three estimators on the strip of the previous section for $n =$ `r n_var` points and `r reps_var` replicates per design (seeds disjoint from those above).
+For every design and surface, the table gives the mean estimated variance divided by the empirical variance of $\hat{\mu}$ over the replicates, i.e. replication as the reference.
+A ratio of 1 means no bias, a ratio above 1 a conservative estimator.
+
+```{r}
+#| label: tbl-variance-ratio
+#| tbl-cap: "Mean estimated variance of the sample mean divided by its
+#|  empirical variance over replicates (n = 256), for three variance
+#|  estimators on the diagonal strip."
+
+draw_variant <- function(vname, n, seed) {
+  sampler <- samplers[[sub(" /.*", "", vname)]]
+  alg <- sub(".* / ", "", vname)
+  if (alg == "acceptance") alg <- "acceptance sampling"
+  sampler(strip_eff, n = n, seed = seed, algorithm = alg)
+}
+
+var_sim <- cached("variance", {
+  do.call(rbind, lapply(var_designs, function(vname) {
+    do.call(rbind, lapply(seq_len(reps_var), function(r) {
+      smp <- draw_variant(vname, n_var, 5000 + r)
+      d <- as.matrix(dist(cbind(smp$lon, smp$lat)))
+      diag(d) <- Inf
+      do.call(rbind, lapply(names(surfaces), function(sname) {
+        y <- surfaces[[sname]](smp$lon, smp$lat)
+        data.frame(
+          design = vname, surface = sname, rep = r, mean = mean(y),
+          naive = var_srs(y), nn = var_nn(y, d), local4 = var_localmean(y, d)
+        )
+      }))
+    }))
+  }))
+})
+
+var_sum <- do.call(rbind, lapply(
+  split(var_sim, list(var_sim$design, var_sim$surface), drop = TRUE),
+  function(d) {
+    tv <- var(d$mean)
+    data.frame(
+      design = d$design[1], surface = d$surface[1],
+      naive = mean(d$naive) / tv, nn = mean(d$nn) / tv,
+      local4 = mean(d$local4) / tv
+    )
+  }
+))
+rownames(var_sum) <- NULL
+var_sum <- var_sum[order(match(var_sum$design, var_designs), var_sum$surface), ]
+
+knitr::kable(
+  var_sum,
+  col.names = c(
+    "Design", "Surface", "s^2/n", "Nearest neighbour", "Local mean (k = 4)"
+  ),
+  digits = 2, row.names = FALSE
+)
+```
+
+```{r}
+#| label: variance-stats
+#| include: false
+
+# relative error of the empirical variance (denominator), about 2 se
+tol <- 2 * sqrt(2 / (reps_var - 1))
+
+ratio_range <- function(design, col) {
+  rng_txt(var_sum[[col]][var_sum$design == design])
+}
+se_range <- function(design, col) {
+  rng_txt(sqrt(var_sum[[col]][var_sum$design == design]))
+}
+verdict <- function(design, col) { # nolint:cyclocomp_linter
+  x <- var_sum[[col]][var_sum$design == design]
+  stopifnot(length(x) > 0, !anyNA(x))
+
+  d <- x - 1
+  under <- any(d < -tol)
+  agree <- any(abs(d) <= tol)
+  over  <- any(d > tol)
+
+  if (!under && agree && !over) {
+    "agrees with the empirical variance within the error of the reference"
+  } else if (under && !agree && !over) {
+    "understates the variance in every case"
+  } else if (!under && !agree && over) {
+    "overstates the variance in every case"
+  } else if (under && agree && !over) {
+    "understates the variance or agrees within error of the reference"
+  } else if (!under && agree && over) {
+    "overstates the variance or agrees within error of the reference"
+  } else if (under && !agree && over) {
+    "overstates the variance in some cases and understates it in others"
+  } else {
+    "overstates or understates or agrees within error of the reference"
+  }
+}
+```
+
+The ratios per design are given below on the variance scale, with the corresponding ratio of standard errors (the square root) in brackets.
+
+- **`SRS / routing`.**
+$s^2 / n$: `r ratio_range("SRS / routing", "naive")` (`r se_range("SRS / routing", "naive")`); nearest neighbour: `r ratio_range("SRS / routing", "nn")` (`r se_range("SRS / routing", "nn")`); local mean: `r ratio_range("SRS / routing", "local4")` (`r se_range("SRS / routing", "local4")`).
+$s^2 / n$ `r verdict("SRS / routing", "naive")`, the nearest-neighbour estimator `r verdict("SRS / routing", "nn")` and the local-mean estimator `r verdict("SRS / routing", "local4")`.
+Local-neighbour estimators only measure the variation between neighbouring points.
+Independent points leave the large-scale variation in the sample, so these estimators should **not** be used for i.i.d. samples.
+- **`Sobol / acceptance`.**
+$s^2 / n$: `r ratio_range("Sobol / acceptance", "naive")` (`r se_range("Sobol / acceptance", "naive")`); nearest neighbour: `r ratio_range("Sobol / acceptance", "nn")` (`r se_range("Sobol / acceptance", "nn")`); local mean: `r ratio_range("Sobol / acceptance", "local4")` (`r se_range("Sobol / acceptance", "local4")`).
+$s^2 / n$ `r verdict("Sobol / acceptance", "naive")`, the nearest-neighbour estimator `r verdict("Sobol / acceptance", "nn")` and the local-mean estimator `r verdict("Sobol / acceptance", "local4")`.
+- **`Sobol / warp`.**
+$s^2 / n$: `r ratio_range("Sobol / warp", "naive")` (`r se_range("Sobol / warp", "naive")`); nearest neighbour: `r ratio_range("Sobol / warp", "nn")` (`r se_range("Sobol / warp", "nn")`); local mean: `r ratio_range("Sobol / warp", "local4")` (`r se_range("Sobol / warp", "local4")`).
+$s^2 / n$ `r verdict("Sobol / warp", "naive")`, the nearest-neighbour estimator `r verdict("Sobol / warp", "nn")` and the local-mean estimator `r verdict("Sobol / warp", "local4")`.
+- **`Sobol / routing`.**
+$s^2 / n$: `r ratio_range("Sobol / routing", "naive")` (`r se_range("Sobol / routing", "naive")`); nearest neighbour: `r ratio_range("Sobol / routing", "nn")` (`r se_range("Sobol / routing", "nn")`); local mean: `r ratio_range("Sobol / routing", "local4")` (`r se_range("Sobol / routing", "local4")`).
+$s^2 / n$ `r verdict("Sobol / routing", "naive")`, the nearest-neighbour estimator `r verdict("Sobol / routing", "nn")` and the local-mean estimator `r verdict("Sobol / routing", "local4")`.
+- **`GRTS / acceptance`.**
+$s^2 / n$: `r ratio_range("GRTS / acceptance", "naive")` (`r se_range("GRTS / acceptance", "naive")`); nearest neighbour: `r ratio_range("GRTS / acceptance", "nn")` (`r se_range("GRTS / acceptance", "nn")`); local mean: `r ratio_range("GRTS / acceptance", "local4")` (`r se_range("GRTS / acceptance", "local4")`).
+$s^2 / n$ `r verdict("GRTS / acceptance", "naive")`, the nearest-neighbour estimator `r verdict("GRTS / acceptance", "nn")` and the local-mean estimator `r verdict("GRTS / acceptance", "local4")`.
+- **`GRTS / warp`.**
+$s^2 / n$: `r ratio_range("GRTS / warp", "naive")` (`r se_range("GRTS / warp", "naive")`); nearest neighbour: `r ratio_range("GRTS / warp", "nn")` (`r se_range("GRTS / warp", "nn")`); local mean: `r ratio_range("GRTS / warp", "local4")` (`r se_range("GRTS / warp", "local4")`).
+$s^2 / n$ `r verdict("GRTS / warp", "naive")`, the nearest-neighbour estimator `r verdict("GRTS / warp", "nn")` and the local-mean estimator `r verdict("GRTS / warp", "local4")`.
+- **`GRTS / routing`.**
+$s^2 / n$: `r ratio_range("GRTS / routing", "naive")` (`r se_range("GRTS / routing", "naive")`); nearest neighbour: `r ratio_range("GRTS / routing", "nn")` (`r se_range("GRTS / routing", "nn")`); local mean: `r ratio_range("GRTS / routing", "local4")` (`r se_range("GRTS / routing", "local4")`).
+$s^2 / n$ `r verdict("GRTS / routing", "naive")`, the nearest-neighbour estimator `r verdict("GRTS / routing", "nn")` and the local-mean estimator `r verdict("GRTS / routing", "local4")`.
+
+
+The empirical variance in the denominator has a relative error of about `r fmt(100 * tol / 2, 0)`%, so deviations from 1 of less than about `r fmt(100 * tol, 0)`% are not meaningful.
+A ratio below 1 means that the standard error is understated, so that confidence intervals are too narrow; a ratio above 1 means conservative intervals, which costs power but not validity.
+Understatement is therefore the more serious error.
+The direction and size of the error differ between designs and between response surfaces in this experiment, and we have not tested why.
+The estimators here are simplified implementations; the local-mean estimator of `spsurvey` weights neighbours differently and may behave differently.
+
+These ratios describe bias for this strip, these surfaces and one sample size; they say nothing about the coverage of confidence intervals.
+No local-neighbour estimator should be used for another design, polygon or response without a check of this kind.
+
+**In short:** Estimate domain means with the plain sample mean.
+Do not assume that $s^2 / n$ is accurate for a balanced sample: the table shows how far it is off for this strip.
+Local-neighbour estimators must never be applied to i.i.d. samples, and for the balanced designs their error can be either an understatement or an overstatement depending on the design and the response, so they are only usable after a simulation check as above.
+Independent seeds give a variance estimate that is unbiased by construction.
+
+
 
 ## Choosing a sampler {#sec-choosing}
 
@@ -1608,7 +1957,7 @@ Picking a continuous sampler in `sbsampling` reduces to two separate decisions:
 **2. Which algorithm?**
 
 - Choose `"acceptance sampling"` when the polygon covers a reasonable share of its bounding box (or with `sample_grts()` on small sub-polygons), and whenever overlapping polygons must share a **master sample** via `master_bbox`.
-- Choose `"warp"` for thin, diagonal, coastal, or fragmented polygons where acceptance sampling rejects too many candidates or loses balance: `"warp"` has zero rejection and preserves 2D coordinate ordering better than 1D routing (@sec-displacement).
+- Choose `"warp"` for thin, diagonal, coastal, or fragmented polygons where acceptance sampling rejects too many candidates or loses balance: `"warp"` has zero rejection and moved points less than 1D routing in the strip experiment of @sec-displacement.
 - Choose `"routing"` when you want the continuous 1D Morton-curve analogue of GRTS (or as the zero-rejection default of `sample_srs()`).
 
 See the package README for a compact quick-reference table of all combinations.
@@ -1617,15 +1966,11 @@ See the package README for a compact quick-reference table of all combinations.
 
 Burley B. (2020). Practical hash-based Owen scrambling. *Journal of Computer Graphics Techniques* 9 (4): 1–20. https://jcgt.org/published/0009/04/01/.
 
-Cordy C.B. (1993). An extension of the Horvitz–Thompson theorem to point sampling from a continuous universe. *Statistics & Probability Letters* 18 (5): 353–362.
-
 Grafström A. & Schelin L. (2014). How to select representative samples. *Scandinavian Journal of Statistics* 41 (2): 277–290.
 
 Grafström A. & Prentius W. (2026). Distributionally balanced sampling designs. *Biometrics* 82 (3): ujag124. https://doi.org/10.1093/biomtc/ujag124.
 
 Joe S. & Kuo F.Y. (2008). Constructing Sobol sequences with better two-dimensional projections. *SIAM Journal on Scientific Computing* 30 (5): 2635–2654. https://doi.org/10.1137/070709359.
-
-Knottnerus P. (2003). *Sample Survey Theory: Some Pythagorean Perspectives.* Springer, New York.
 
 Niederreiter H. (1992). *Random Number Generation and Quasi-Monte Carlo Methods*. CBMS-NSF Regional Conference Series in Applied Mathematics 63. SIAM, Philadelphia. https://doi.org/10.1137/1.9781611970081.
 
@@ -1636,8 +1981,6 @@ Owen A.B. (2003). Variance with alternative scramblings of digital nets. *ACM Tr
 Pharr M., Jakob W. & Humphreys G. (2023). *Physically Based Rendering: From Theory to Implementation*. Fourth edition. The MIT Press, Cambridge, Massachusetts / London, England, 1243 p. https://pbr-book.org/.
 
 Robertson B.L., Brown J.A., McDonald T. & Jaksons P. (2013). BAS: Balanced Acceptance Sampling of Natural Resources. *Biometrics* 69 (3): 776–784. https://doi.org/10.1111/biom.12059.
-
-Robertson B.L., McDonald T., Price C.J. & Brown J.A. (2018). Halton iterative partitioning: spatially balanced sampling via partitioning. *Environmental and Ecological Statistics* 25 (3): 305–323. https://doi.org/10.1007/s10651-018-0406-6.
 
 Rosenblatt M. (1952). Remarks on a Multivariate Transformation. *The Annals of Mathematical Statistics* 23 (3): 470–472. https://doi.org/10.1214/aoms/1177729394.
 
